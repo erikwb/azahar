@@ -5,6 +5,16 @@
 #include <chrono>
 #include <thread>
 #include <QApplication>
+#ifdef __linux__
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <pthread.h>
+#include <sched.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QMessageBox>
@@ -66,6 +76,72 @@ static GMainWindow* GetMainWindow() {
 
 void EmuThread::run() {
     MicroProfileOnThreadCreate("EmuThread");
+#ifdef __linux__
+    // On heterogeneous (big.LITTLE) Linux systems, keep the latency-critical EmuThread
+    // off low-capacity efficiency cores to avoid multi-millisecond frame-time spikes.
+    {
+        std::vector<std::pair<int, int>> cpu_caps;
+        int min_cap = std::numeric_limits<int>::max();
+        int max_cap = 0;
+        std::error_code ec;
+        for (const auto& entry :
+             std::filesystem::directory_iterator("/sys/devices/system/cpu", ec)) {
+            const auto name = entry.path().filename().string();
+            if (name.rfind("cpu", 0) != 0 || name.size() <= 3 ||
+                !std::isdigit(static_cast<unsigned char>(name[3]))) {
+                continue;
+            }
+            std::ifstream f(entry.path() / "cpu_capacity");
+            int cap = 0;
+            if (f >> cap && cap > 0) {
+                const int cpu_id = std::stoi(name.substr(3));
+                cpu_caps.emplace_back(cpu_id, cap);
+                min_cap = std::min(min_cap, cap);
+                max_cap = std::max(max_cap, cap);
+            }
+        }
+        if (max_cap > 0 && min_cap * 4 < max_cap * 3) {
+            cpu_set_t mask;
+            CPU_ZERO(&mask);
+            int selected = 0;
+            for (const auto& [cpu_id, cap] : cpu_caps) {
+                if (cap * 2 > max_cap && cpu_id < CPU_SETSIZE) {
+                    CPU_SET(cpu_id, &mask);
+                    selected++;
+                }
+            }
+            if (selected > 0) {
+                pthread_setaffinity_np(pthread_self(), sizeof(mask), &mask);
+                LOG_INFO(Frontend,
+                         "Pinned EmuThread to {} performance CPUs (capacity > {}/{})", selected,
+                         max_cap / 2, max_cap);
+            }
+        }
+#ifdef SYS_sched_setattr
+        struct SchedAttr {
+            u32 size;
+            u32 sched_policy;
+            u64 sched_flags;
+            s32 sched_nice;
+            u32 sched_priority;
+            u64 sched_runtime;
+            u64 sched_deadline;
+            u64 sched_period;
+            u32 sched_util_min;
+            u32 sched_util_max;
+        } attr{};
+        attr.size = sizeof(attr);
+        if (syscall(SYS_sched_getattr, 0, &attr, sizeof(attr), 0) == 0) {
+            constexpr u64 FLAG_KEEP_POLICY = 0x08;
+            constexpr u64 FLAG_KEEP_PARAMS = 0x10;
+            constexpr u64 FLAG_UTIL_CLAMP_MIN = 0x20;
+            attr.sched_flags = FLAG_KEEP_POLICY | FLAG_KEEP_PARAMS | FLAG_UTIL_CLAMP_MIN;
+            attr.sched_util_min = 512;
+            syscall(SYS_sched_setattr, 0, &attr, 0);
+        }
+#endif
+    }
+#endif
     const auto scope = core_context.Acquire();
 
     if (Settings::values.custom_textures && Settings::values.preload_textures) {

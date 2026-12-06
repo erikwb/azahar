@@ -138,6 +138,8 @@ private:
     vk::UniqueBufferView texture_rgba_view;
     vk::DeviceSize uniform_buffer_alignment;
     u32 uniform_size_aligned_vs_pica;
+    std::array<std::pair<vk::ImageView, vk::Sampler>, 3> last_texture_bindings{};
+    bool last_texture_bindings_valid{false};
     u32 uniform_size_aligned_vs;
     u32 uniform_size_aligned_fs;
     bool async_shaders{false};

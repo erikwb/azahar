@@ -1183,7 +1183,7 @@ void RendererVulkan::SwapBuffers() {
     }
 #endif
     if (!screenRendered) {
-        scheduler.Finish();
+        scheduler.Flush();
     }
 
     system.perf_stats->EndSwap();

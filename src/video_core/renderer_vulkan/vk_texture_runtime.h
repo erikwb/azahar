@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <optional>
 #include <span>
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
@@ -174,6 +175,9 @@ public:
     bool NeedsConversion(const Surface& surface) const;
 
 private:
+    /// Clears a full surface immediately via transfer clear command
+    void FlushClear(Surface& surface, const VideoCore::TextureClear& clear);
+
     /// Clears a partial texture rect using a clear rectangle
     void ClearTextureWithRenderpass(Surface& surface, const VideoCore::TextureClear& clear);
 
@@ -287,6 +291,24 @@ public:
     /// Returns the pipeline stage flags indicative of the surface
     vk::PipelineStageFlags PipelineStageFlags() const noexcept;
 
+    [[nodiscard]] bool HasPendingClear() const noexcept {
+        return pending_clear.has_value();
+    }
+
+    [[nodiscard]] VideoCore::TextureClear ConsumePendingClear() noexcept {
+        const VideoCore::TextureClear clear = *pending_clear;
+        pending_clear.reset();
+        return clear;
+    }
+
+    void FlushPendingClear() {
+        if (pending_clear) [[unlikely]] {
+            const VideoCore::TextureClear clear = *pending_clear;
+            pending_clear.reset();
+            runtime.FlushClear(*this, clear);
+        }
+    }
+
 private:
     /// Performs blit between the scaled/unscaled images
     void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
@@ -310,6 +332,7 @@ public:
     vk::UniqueImageView storage_view;
     bool is_framebuffer{};
     bool is_storage{};
+    std::optional<VideoCore::TextureClear> pending_clear;
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {
@@ -375,6 +398,14 @@ public:
 
     [[nodiscard]] vk::RenderPass RenderPass() const noexcept {
         return render_pass;
+    }
+
+    u32 Width() const noexcept {
+        return width;
+    }
+
+    u32 Height() const noexcept {
+        return height;
     }
 
     u32 Scale() const noexcept {

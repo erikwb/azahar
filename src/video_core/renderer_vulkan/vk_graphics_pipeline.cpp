@@ -240,8 +240,11 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
             static_cast<vk::ColorComponentFlags>(info.GetFinalColorWriteMask(instance)),
     };
 
+    const bool enable_logic_op =
+        !info.state.blending.blend_enable && !instance.NeedsLogicOpEmulation() &&
+        info.state.blending.logic_op != Pica::FramebufferRegs::LogicOp::Copy;
     const vk::PipelineColorBlendStateCreateInfo color_blending = {
-        .logicOpEnable = !info.state.blending.blend_enable && !instance.NeedsLogicOpEmulation(),
+        .logicOpEnable = enable_logic_op,
         .logicOp = PicaToVK::LogicOp(info.state.blending.logic_op),
         .attachmentCount = 1,
         .pAttachments = &colorblend_attachment,

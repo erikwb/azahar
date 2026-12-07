@@ -446,14 +446,16 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
         const bool reset_lost_state =
             is_dirty || (pipeline_dirty && instance.LosesDynamicStateOnPipelineChange());
 
-        if (dynamic.viewport != current_dynamic.viewport || is_dirty) {
+        if (dynamic.viewport != current_dynamic.viewport ||
+            dynamic.min_depth != current_dynamic.min_depth ||
+            dynamic.max_depth != current_dynamic.max_depth || is_dirty) {
             const vk::Viewport vk_viewport = {
                 .x = static_cast<f32>(dynamic.viewport.left),
                 .y = static_cast<f32>(dynamic.viewport.top),
                 .width = static_cast<f32>(dynamic.viewport.GetWidth()),
                 .height = static_cast<f32>(dynamic.viewport.GetHeight()),
-                .minDepth = 0.f,
-                .maxDepth = 1.f,
+                .minDepth = dynamic.min_depth,
+                .maxDepth = dynamic.max_depth,
             };
             cmdbuf.setViewport(0, vk_viewport);
         }

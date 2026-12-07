@@ -84,6 +84,12 @@ private:
     /// Rounds the provided variable to the nearest 1/255th
     [[nodiscard]] Id Byteround(Id variable_id, u32 size = 1);
 
+    /// Decorates a result id with RelaxedPrecision for FP16 execution on tiled GPUs
+    [[nodiscard]] Id Relaxed(Id id) {
+        Decorate(id, spv::Decoration::RelaxedPrecision);
+        return id;
+    }
+
     /// Truncates the color to the bit depth of the color buffer
     [[nodiscard]] Id TruncateColor(Id color);
 

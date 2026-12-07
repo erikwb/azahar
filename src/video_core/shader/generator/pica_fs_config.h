@@ -187,6 +187,7 @@ struct TextureConfig {
         BitField<12, 3, Pica::TexturingRegs::FogMode> fog_mode;
         BitField<15, 1, u32> fog_flip;
         BitField<16, 1, u32> shadow_texture_orthographic;
+        BitField<17, 3, u32> texture_use_manual_lod;
     };
     std::array<TextureBorder, 3> texture_border_color{};
     std::array<TevStageConfigRaw, 6> tev_stages{};
@@ -213,7 +214,7 @@ struct TextureConfig {
     void ApplyProfile(const Profile& profile);
 
     static consteval u64 StructHash() {
-        constexpr u64 STRUCT_VERSION = 0;
+        constexpr u64 STRUCT_VERSION = 1;
 
         using T = TextureConfig;
         return Common::HashCombine(STRUCT_VERSION,
@@ -225,6 +226,7 @@ struct TextureConfig {
                                    FIELD_HASH(texture0_type), FIELD_HASH(texture2_use_coord1),
                                    FIELD_HASH(combiner_buffer_input), FIELD_HASH(fog_mode),
                                    FIELD_HASH(fog_flip), FIELD_HASH(shadow_texture_orthographic),
+                                   FIELD_HASH(texture_use_manual_lod),
                                    FIELD_HASH(texture_border_color), FIELD_HASH(tev_stages),
                                    FIELD_HASH(requested_wrap),
 

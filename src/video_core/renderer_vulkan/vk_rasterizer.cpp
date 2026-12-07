@@ -222,6 +222,37 @@ void RasterizerVulkan::SyncDrawState() {
     pipeline_info.state.blending.rgb_blend_emulation.Assign(rgb_blend_emulation);
     pipeline_info.state.blending.alpha_blend_emulation.Assign(alpha_blend_emulation);
 
+    // Disable blending for mathematically no-op blend states (e.g. One/Zero Add on written
+    // channels) so tiled GPUs keep Early-Z/LRZ writes active across static and dynamic blend paths.
+    if (pipeline_info.state.blending.blend_enable && !rgb_blend_emulation &&
+        !alpha_blend_emulation) {
+        const auto color_fmt = regs.framebuffer.framebuffer.color_format.Value();
+        const bool has_alpha = color_fmt != Pica::FramebufferRegs::ColorFormat::RGB8 &&
+                               color_fmt != Pica::FramebufferRegs::ColorFormat::RGB565;
+        const bool writes_rgb = (color_mask & 0x7) != 0;
+        const bool writes_alpha = has_alpha && ((color_mask & 0x8) != 0);
+        const bool rgb_noop =
+            !writes_rgb ||
+            (pipeline_info.state.blending.color_blend_eq ==
+                 Pica::FramebufferRegs::BlendEquation::Add &&
+             pipeline_info.state.blending.src_color_blend_factor ==
+                 Pica::FramebufferRegs::BlendFactor::One &&
+             pipeline_info.state.blending.dst_color_blend_factor ==
+                 Pica::FramebufferRegs::BlendFactor::Zero);
+        const bool alpha_noop =
+            !writes_alpha ||
+            (pipeline_info.state.blending.alpha_blend_eq ==
+                 Pica::FramebufferRegs::BlendEquation::Add &&
+             pipeline_info.state.blending.src_alpha_blend_factor ==
+                 Pica::FramebufferRegs::BlendFactor::One &&
+             pipeline_info.state.blending.dst_alpha_blend_factor ==
+                 Pica::FramebufferRegs::BlendFactor::Zero);
+        if (rgb_noop && alpha_noop) {
+            pipeline_info.state.blending.blend_enable = 0;
+            pipeline_info.state.blending.logic_op = Pica::FramebufferRegs::LogicOp::Copy;
+        }
+    }
+
     // SyncStencilTest();
     const auto& stencil_test = regs.framebuffer.output_merger.stencil_test;
     const bool test_enable = stencil_test.enable && regs.framebuffer.framebuffer.depth_format ==
@@ -623,6 +654,15 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     renderpass_cache.BeginRendering(framebuffer, draw_rect);
 
     // Draw the vertex batch once for every viewport wrap
+    const f32 vp_min_depth = fs_data.depth_offset;
+    const f32 vp_max_depth = fs_data.depth_offset - fs_data.depth_scale;
+    const bool use_viewport_depth =
+        regs.rasterizer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
+        std::isfinite(vp_min_depth) && std::isfinite(vp_max_depth) && vp_min_depth >= 0.0f &&
+        vp_min_depth <= 1.0f && vp_max_depth >= 0.0f && vp_max_depth <= 1.0f;
+    pipeline_info.dynamic_info.min_depth = use_viewport_depth ? vp_min_depth : 0.0f;
+    pipeline_info.dynamic_info.max_depth = use_viewport_depth ? vp_max_depth : 1.0f;
+
     bool succeeded = true;
     for (const auto& [viewport, rect] : fb_helper.Placements()) {
         // Configure viewport and scissor

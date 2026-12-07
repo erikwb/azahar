@@ -81,6 +81,7 @@ struct FramebufferConfig {
         /// Color buffer format, only stored for the titles that need the accurate color truncation
         BitField<12, 3, Pica::FramebufferRegs::ColorFormat> color_format;
         BitField<15, 1, u32> truncate_color;
+        BitField<16, 1, u32> use_frag_depth;
     };
     BlendConfig requested_rgb_blend{};
     BlendConfig requested_alpha_blend{};
@@ -97,7 +98,7 @@ struct FramebufferConfig {
     ColorTruncation GetColorTruncation() const;
 
     static consteval u64 StructHash() {
-        constexpr u64 STRUCT_VERSION = 0;
+        constexpr u64 STRUCT_VERSION = 1;
 
         using T = FramebufferConfig;
         return Common::HashCombine(
@@ -109,8 +110,9 @@ struct FramebufferConfig {
             // fields
             FIELD_HASH(alpha_test_func), FIELD_HASH(scissor_test_mode), FIELD_HASH(depthmap_enable),
             FIELD_HASH(logic_op), FIELD_HASH(shadow_rendering), FIELD_HASH(alphablend_enable),
-            FIELD_HASH(color_format), FIELD_HASH(truncate_color), FIELD_HASH(requested_rgb_blend),
-            FIELD_HASH(requested_alpha_blend), FIELD_HASH(requested_logic_op),
+            FIELD_HASH(color_format), FIELD_HASH(truncate_color), FIELD_HASH(use_frag_depth),
+            FIELD_HASH(requested_rgb_blend), FIELD_HASH(requested_alpha_blend),
+            FIELD_HASH(requested_logic_op),
 
             // nested layout
             BlendConfig::StructHash());

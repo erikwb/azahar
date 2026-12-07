@@ -167,8 +167,18 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         .sampleShadingEnable = false,
     };
 
+    const bool is_noop_blend =
+        info.state.blending.blend_enable &&
+        info.state.blending.color_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
+        info.state.blending.src_color_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
+        info.state.blending.dst_color_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero &&
+        info.state.blending.alpha_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
+        info.state.blending.src_alpha_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
+        info.state.blending.dst_alpha_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero;
+    const bool enable_blend = info.state.blending.blend_enable && !is_noop_blend;
+
     const vk::PipelineColorBlendAttachmentState colorblend_attachment = {
-        .blendEnable = info.state.blending.blend_enable,
+        .blendEnable = enable_blend,
         .srcColorBlendFactor = PicaToVK::BlendFunc(info.state.blending.src_color_blend_factor),
         .dstColorBlendFactor = PicaToVK::BlendFunc(info.state.blending.dst_color_blend_factor),
         .colorBlendOp = PicaToVK::BlendEquation(info.state.blending.color_blend_eq),

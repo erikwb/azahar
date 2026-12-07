@@ -183,7 +183,9 @@ vec4 secondary_fragment_color = vec4(0.0);
     if (config.framebuffer.shadow_rendering) {
         WriteShadow();
     } else {
-        out += "gl_FragDepth = depth;\n";
+        if (config.framebuffer.use_frag_depth) {
+            out += "gl_FragDepth = depth;\n";
+        }
         // Round the final fragment color to maintain the PICA's 8 bits of precision
         out += "combiner_output = byteround(combiner_output);\n";
         WriteBlending();
@@ -197,6 +199,10 @@ vec4 secondary_fragment_color = vec4(0.0);
 }
 
 void FragmentModule::WriteDepth() {
+    if (!config.framebuffer.use_frag_depth) {
+        out += "float depth = gl_FragCoord.z;\n";
+        return;
+    }
     // The PICA depth range is [-1, 0]. The vertex shader outputs the negated Z value, otherwise
     // unmodified. When the depth range is [-1, 1], it is converted into [near, far] = [0, 1].
     // This compresses our effective range into [0.5, 1]. To account for this we un-negate the value

@@ -271,9 +271,15 @@ struct DynamicPipelineInfo {
 
     Common::Rectangle<u32> scissor;
     Common::Rectangle<s32> viewport;
+    f32 min_depth = 0.0f;
+    f32 max_depth = 1.0f;
 
     bool operator==(const DynamicPipelineInfo& other) const noexcept {
-        return std::memcmp(this, &other, sizeof(DynamicPipelineInfo)) == 0;
+        return std::tie(blend_color, stencil_reference, stencil_compare_mask, stencil_write_mask,
+                        scissor, viewport, min_depth, max_depth) ==
+               std::tie(other.blend_color, other.stencil_reference, other.stencil_compare_mask,
+                        other.stencil_write_mask, other.scissor, other.viewport, other.min_depth,
+                        other.max_depth);
     }
 };
 

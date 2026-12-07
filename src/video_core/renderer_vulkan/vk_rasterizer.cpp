@@ -599,6 +599,14 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         viewport.x + viewport.width,
         viewport.y + viewport.height,
     };
+    const f32 vp_min_depth = fs_data.depth_offset;
+    const f32 vp_max_depth = fs_data.depth_offset - fs_data.depth_scale;
+    const bool use_viewport_depth =
+        regs.rasterizer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
+        std::isfinite(vp_min_depth) && std::isfinite(vp_max_depth) && vp_min_depth >= 0.0f &&
+        vp_min_depth <= 1.0f && vp_max_depth >= 0.0f && vp_max_depth <= 1.0f;
+    pipeline_info.dynamic_info.min_depth = use_viewport_depth ? vp_min_depth : 0.0f;
+    pipeline_info.dynamic_info.max_depth = use_viewport_depth ? vp_max_depth : 1.0f;
     pipeline_info.dynamic_info.scissor = draw_rect;
 
     // Draw the vertex batch

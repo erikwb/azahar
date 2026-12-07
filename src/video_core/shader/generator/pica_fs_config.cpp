@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <cmath>
+#include "video_core/pica_types.h"
 #include "video_core/shader/generator/pica_fs_config.h"
 
 namespace Pica::Shader {
@@ -16,6 +18,16 @@ FramebufferConfig::FramebufferConfig(const Pica::RegsInternal& regs) {
                                : Pica::FramebufferRegs::CompareFunc::Always);
 
     alphablend_enable.Assign(output_merger.alphablend_enable);
+    const float depth_scale =
+        Pica::f24::FromRaw(regs.rasterizer.viewport_depth_range).ToFloat32();
+    const float depth_offset =
+        Pica::f24::FromRaw(regs.rasterizer.viewport_depth_near_plane).ToFloat32();
+    const float max_depth = depth_offset - depth_scale;
+    const bool can_use_viewport_depth =
+        regs.rasterizer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
+        std::isfinite(depth_offset) && std::isfinite(max_depth) && depth_offset >= 0.0f &&
+        depth_offset <= 1.0f && max_depth >= 0.0f && max_depth <= 1.0f;
+    use_frag_depth.Assign(!can_use_viewport_depth);
     requested_logic_op = output_merger.logic_op;
 
     logic_op.Assign(Pica::FramebufferRegs::LogicOp::Copy);
@@ -35,6 +47,11 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
     // Emulate logic op in the shader if needed and not supported.
     if (!profile.has_logic_op && !alphablend_enable) {
         logic_op.Assign(requested_logic_op);
+    }
+
+    // Non-Vulkan backends use [-1, 1] clip depth and always compute gl_FragDepth in FS.
+    if (!profile.is_vulkan) {
+        use_frag_depth.Assign(1);
     }
 
     // Check if we don't need blend min/max emulation.

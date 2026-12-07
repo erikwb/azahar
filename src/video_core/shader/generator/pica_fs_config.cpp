@@ -71,13 +71,21 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
     shadow_texture_orthographic.Assign(regs.shadow.orthographic != 0);
 
     const auto pica_textures = regs.GetTextures();
+    u32 manual_lod_mask = 0;
     for (u32 tex_index = 0; tex_index < 3; tex_index++) {
-        requested_wrap[tex_index].s = pica_textures[tex_index].config.wrap_s;
-        requested_wrap[tex_index].t = pica_textures[tex_index].config.wrap_t;
+        const auto& tex = pica_textures[tex_index];
+        requested_wrap[tex_index].s = tex.config.wrap_s;
+        requested_wrap[tex_index].t = tex.config.wrap_t;
 
         texture_border_color[tex_index].enable_s.Assign(false);
         texture_border_color[tex_index].enable_t.Assign(false);
+
+        if (tex.enabled && (tex.config.lod.max_level > 0 ||
+                            tex.config.min_filter != tex.config.mag_filter)) {
+            manual_lod_mask |= (1u << tex_index);
+        }
     }
+    texture_use_manual_lod.Assign(manual_lod_mask);
 
     const auto& stages = regs.GetTevStages();
     for (std::size_t i = 0; i < tev_stages.size(); i++) {

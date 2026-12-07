@@ -84,6 +84,12 @@ private:
     /// Rounds the provided variable to the nearest 1/255th
     [[nodiscard]] Id Byteround(Id variable_id, u32 size = 1);
 
+    /// Decorates a result id with RelaxedPrecision for FP16 execution on tiled GPUs
+    [[nodiscard]] Id Relaxed(Id id) {
+        Decorate(id, spv::Decoration::RelaxedPrecision);
+        return id;
+    }
+
     /// LUT sampling uitlity
     /// For NoiseLUT/ColorMap/AlphaMap, coord=0.0 is lut[0], coord=127.0/128.0 is lut[127] and
     /// coord=1.0 is lut[127]+lut_diff[127]. For other indices, the result is interpolated using

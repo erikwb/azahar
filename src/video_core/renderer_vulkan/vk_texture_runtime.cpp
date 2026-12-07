@@ -612,11 +612,38 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         return blit_helper.BlitDepthStencil(source, dest, blit);
     }
 
+    const bool unflipped_same_size =
+        blit.src_rect.left < blit.src_rect.right && blit.src_rect.bottom < blit.src_rect.top &&
+        blit.dst_rect.left < blit.dst_rect.right && blit.dst_rect.bottom < blit.dst_rect.top &&
+        blit.src_rect.GetWidth() == blit.dst_rect.GetWidth() &&
+        blit.src_rect.GetHeight() == blit.dst_rect.GetHeight();
+    if (unflipped_same_size && source.traits.native == dest.traits.native &&
+        source.Aspect() == dest.Aspect()) {
+        const VideoCore::TextureCopy copy = {
+            .src_level = blit.src_level,
+            .dst_level = blit.dst_level,
+            .src_layer = blit.src_layer,
+            .dst_layer = blit.dst_layer,
+            .src_offset = {blit.src_rect.left, blit.src_rect.bottom},
+            .dst_offset = {blit.dst_rect.left, blit.dst_rect.bottom},
+            .extent = {blit.src_rect.GetWidth(), blit.src_rect.GetHeight()},
+        };
+        return CopyTextures(source, dest, copy);
+    }
+
     renderpass_cache.EndRendering();
+
+    const bool same_size =
+        std::abs(static_cast<s32>(blit.src_rect.right) - static_cast<s32>(blit.src_rect.left)) ==
+            std::abs(static_cast<s32>(blit.dst_rect.right) -
+                     static_cast<s32>(blit.dst_rect.left)) &&
+        std::abs(static_cast<s32>(blit.src_rect.top) - static_cast<s32>(blit.src_rect.bottom)) ==
+            std::abs(static_cast<s32>(blit.dst_rect.top) -
+                     static_cast<s32>(blit.dst_rect.bottom));
 
     const RecordParams params = {
         .aspect = source.Aspect(),
-        .filter = MakeFilter(source.pixel_format),
+        .filter = same_size ? vk::Filter::eNearest : MakeFilter(source.pixel_format),
         .pipeline_flags = source.PipelineStageFlags() | dest.PipelineStageFlags(),
         .src_access = source.AccessFlags(),
         .dst_access = dest.AccessFlags(),

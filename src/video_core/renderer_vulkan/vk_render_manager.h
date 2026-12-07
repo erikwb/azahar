@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "common/math_util.h"
+#include "video_core/rasterizer_cache/pixel_format.h"
 #include "video_core/renderer_vulkan/vk_common.h"
 
 namespace VideoCore {
@@ -52,6 +53,19 @@ public:
     /// Exits from any currently active renderpass instance
     void EndRendering();
 
+    [[nodiscard]] bool HasActivePassWithDepth(PAddr color_addr, PAddr depth_addr,
+                                              VideoCore::PixelFormat color_format,
+                                              VideoCore::PixelFormat depth_format) const noexcept {
+        return pass.render_pass && !shadow_rendering && active_color_addr == color_addr &&
+               active_depth_addr == depth_addr && active_color_format == color_format &&
+               active_depth_format == depth_format &&
+               active_depth_format != VideoCore::PixelFormat::Invalid;
+    }
+
+    [[nodiscard]] bool IsActiveDepthImage(vk::Image image) const noexcept {
+        return pass.render_pass && images[1] && images[1] == image;
+    }
+
     /// Returns the renderpass associated with the color-depth format pair
     vk::RenderPass GetRenderpass(VideoCore::PixelFormat color, VideoCore::PixelFormat depth,
                                  bool color_clear, bool depth_clear);
@@ -75,6 +89,10 @@ private:
     std::array<vk::Image, 2> images;
     std::array<vk::ImageAspectFlags, 2> aspects;
     bool shadow_rendering{};
+    PAddr active_color_addr{};
+    PAddr active_depth_addr{};
+    VideoCore::PixelFormat active_color_format{VideoCore::PixelFormat::Invalid};
+    VideoCore::PixelFormat active_depth_format{VideoCore::PixelFormat::Invalid};
     RenderPass pass{};
     u32 num_draws{};
 };

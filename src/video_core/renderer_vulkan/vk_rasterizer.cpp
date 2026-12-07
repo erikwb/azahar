@@ -217,18 +217,16 @@ void RasterizerVulkan::SyncDrawState() {
         (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0)
             ? static_cast<u32>(regs.framebuffer.output_merger.stencil_test.write_mask)
             : 0;
-    // SyncDepthTest();
-    const bool test_enabled = regs.framebuffer.output_merger.depth_test_enable == 1 ||
-                              regs.framebuffer.output_merger.depth_write_enable == 1;
+    // SyncDepthTest() / SyncDepthWriteMask();
+    const bool write_enable = (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
+                               regs.framebuffer.output_merger.depth_write_enable);
+    const bool test_enabled = regs.framebuffer.output_merger.depth_test_enable == 1 || write_enable;
     const auto compare_op = regs.framebuffer.output_merger.depth_test_enable == 1
                                 ? regs.framebuffer.output_merger.depth_test_func.Value()
                                 : Pica::FramebufferRegs::CompareFunc::Always;
 
     pipeline_info.state.depth_stencil.depth_test_enable.Assign(test_enabled);
     pipeline_info.state.depth_stencil.depth_compare_op.Assign(compare_op);
-    // SyncDepthWriteMask();
-    const bool write_enable = (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
-                               regs.framebuffer.output_merger.depth_write_enable);
     pipeline_info.state.depth_stencil.depth_write_enable.Assign(write_enable);
 }
 
@@ -545,14 +543,24 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
     const bool has_stencil = regs.framebuffer.HasStencil();
 
+    const PAddr color_addr = regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
+    const PAddr depth_addr = regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress();
     const bool write_color_fb = shadow_rendering || pipeline_info.GetFinalColorWriteMask(instance);
     const bool write_depth_fb = pipeline_info.IsDepthWriteEnabled();
-    const bool using_color_fb =
-        regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
-    const bool using_depth_fb =
-        !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
+    const bool using_color_fb = color_addr != 0 && write_color_fb;
+    bool using_depth_fb =
+        !shadow_rendering && depth_addr != 0 &&
         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
+    if (!using_depth_fb && !shadow_rendering && using_color_fb && depth_addr != 0) {
+        const auto color_fmt =
+            VideoCore::PixelFormatFromColorFormat(regs.framebuffer.framebuffer.color_format);
+        const auto depth_fmt =
+            VideoCore::PixelFormatFromDepthFormat(regs.framebuffer.framebuffer.depth_format);
+        if (renderpass_cache.HasActivePassWithDepth(color_addr, depth_addr, color_fmt, depth_fmt)) {
+            using_depth_fb = true;
+        }
+    }
 
     const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     const Framebuffer* framebuffer = fb_helper.Framebuffer();
@@ -684,6 +692,9 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
             }
             Surface& surface = res_cache.GetTextureSurface(texture);
             surface.FlushPendingClear();
+            if (renderpass_cache.IsActiveDepthImage(surface.Image())) {
+                renderpass_cache.EndRendering();
+            }
             Sampler& sampler = res_cache.GetSampler(texture.config);
             const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
             const bool is_feedback_loop = color_view == surface.FramebufferView();
@@ -720,6 +731,9 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         }
         Surface& surface = res_cache.GetTextureSurface(texture);
         surface.FlushPendingClear();
+        if (renderpass_cache.IsActiveDepthImage(surface.Image())) {
+            renderpass_cache.EndRendering();
+        }
         Sampler& sampler = res_cache.GetSampler(texture.config);
         const bool is_feedback_loop = color_view == surface.FramebufferView();
         const vk::ImageView texture_view =

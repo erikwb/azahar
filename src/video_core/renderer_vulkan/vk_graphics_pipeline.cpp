@@ -167,14 +167,23 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         .sampleShadingEnable = false,
     };
 
-    const bool is_noop_blend =
-        info.state.blending.blend_enable &&
-        info.state.blending.color_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
-        info.state.blending.src_color_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
-        info.state.blending.dst_color_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero &&
-        info.state.blending.alpha_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
-        info.state.blending.src_alpha_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
-        info.state.blending.dst_alpha_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero;
+    const u16 final_color_mask = info.GetFinalColorWriteMask(instance);
+    const bool has_alpha_channel =
+        info.state.attachments.color != VideoCore::PixelFormat::RGB8 &&
+        info.state.attachments.color != VideoCore::PixelFormat::RGB565;
+    const bool writes_rgb = (final_color_mask & 0x7) != 0;
+    const bool writes_alpha = has_alpha_channel && ((final_color_mask & 0x8) != 0);
+    const bool rgb_noop =
+        !writes_rgb ||
+        (info.state.blending.color_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
+         info.state.blending.src_color_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
+         info.state.blending.dst_color_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero);
+    const bool alpha_noop =
+        !writes_alpha ||
+        (info.state.blending.alpha_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
+         info.state.blending.src_alpha_blend_factor == Pica::FramebufferRegs::BlendFactor::One &&
+         info.state.blending.dst_alpha_blend_factor == Pica::FramebufferRegs::BlendFactor::Zero);
+    const bool is_noop_blend = info.state.blending.blend_enable && rgb_noop && alpha_noop;
     const bool enable_blend = info.state.blending.blend_enable && !is_noop_blend;
 
     const vk::PipelineColorBlendAttachmentState colorblend_attachment = {
@@ -185,12 +194,14 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         .srcAlphaBlendFactor = PicaToVK::BlendFunc(info.state.blending.src_alpha_blend_factor),
         .dstAlphaBlendFactor = PicaToVK::BlendFunc(info.state.blending.dst_alpha_blend_factor),
         .alphaBlendOp = PicaToVK::BlendEquation(info.state.blending.alpha_blend_eq),
-        .colorWriteMask =
-            static_cast<vk::ColorComponentFlags>(info.GetFinalColorWriteMask(instance)),
+        .colorWriteMask = static_cast<vk::ColorComponentFlags>(final_color_mask),
     };
 
+    const bool enable_logic_op =
+        !info.state.blending.blend_enable && !instance.NeedsLogicOpEmulation() &&
+        info.state.blending.logic_op != Pica::FramebufferRegs::LogicOp::Copy;
     const vk::PipelineColorBlendStateCreateInfo color_blending = {
-        .logicOpEnable = !info.state.blending.blend_enable && !instance.NeedsLogicOpEmulation(),
+        .logicOpEnable = enable_logic_op,
         .logicOp = PicaToVK::LogicOp(info.state.blending.logic_op),
         .attachmentCount = 1,
         .pAttachments = &colorblend_attachment,

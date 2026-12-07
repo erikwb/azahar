@@ -113,6 +113,10 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
     images = framebuffer->Images();
     aspects = framebuffer->Aspects();
     shadow_rendering = framebuffer->shadow_rendering;
+    active_color_addr = color ? color->addr : 0;
+    active_depth_addr = depth ? depth->addr : 0;
+    active_color_format = color_format;
+    active_depth_format = depth_format;
     BeginRendering(new_pass);
 }
 
@@ -198,6 +202,10 @@ void RenderManager::EndRendering() {
     images = {};
     aspects = {};
     shadow_rendering = false;
+    active_color_addr = 0;
+    active_depth_addr = 0;
+    active_color_format = PixelFormat::Invalid;
+    active_depth_format = PixelFormat::Invalid;
 
     // The Mali guide recommends flushing at the end of each major renderpass
     // Testing has shown this has a significant effect on rendering performance

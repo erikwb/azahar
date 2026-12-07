@@ -313,6 +313,9 @@ void TextureRuntime::Finish() {
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    source.FlushPendingClear();
+    dest.FlushPendingClear();
+
     const PixelFormat src_format = source.pixel_format;
     const PixelFormat dst_format = dest.pixel_format;
     ASSERT_MSG(src_format != dst_format, "Reinterpretation with the same format is invalid");
@@ -337,6 +340,24 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
     renderpass_cache.EndRendering();
 
+    if (clear.texture_rect == surface.GetScaledRect()) {
+        if (clear.texture_level == 0 && clear.texture_layer == 0) {
+            surface.pending_clear = clear;
+            return true;
+        }
+        surface.FlushPendingClear();
+        FlushClear(surface, clear);
+        return true;
+    }
+
+    surface.FlushPendingClear();
+    ClearTextureWithRenderpass(surface, clear);
+    return true;
+}
+
+void TextureRuntime::FlushClear(Surface& surface, const VideoCore::TextureClear& clear) {
+    renderpass_cache.EndRendering();
+
     const RecordParams params = {
         .aspect = surface.Aspect(),
         .pipeline_flags = surface.PipelineStageFlags(),
@@ -344,60 +365,53 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         .src_image = surface.Image(),
     };
 
-    if (clear.texture_rect == surface.GetScaledRect()) {
-        scheduler.Record([params, clear](vk::CommandBuffer cmdbuf) {
-            const vk::ImageSubresourceRange range = {
-                .aspectMask = params.aspect,
-                .baseMipLevel = clear.texture_level,
-                .levelCount = 1,
-                .baseArrayLayer = clear.texture_layer,
-                .layerCount = 1,
-            };
+    scheduler.Record([params, clear](vk::CommandBuffer cmdbuf) {
+        const vk::ImageSubresourceRange range = {
+            .aspectMask = params.aspect,
+            .baseMipLevel = clear.texture_level,
+            .levelCount = 1,
+            .baseArrayLayer = clear.texture_layer,
+            .layerCount = 1,
+        };
 
-            const vk::ImageMemoryBarrier pre_barrier = {
-                .srcAccessMask = params.src_access,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eTransferDstOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = params.src_image,
-                .subresourceRange = range,
-            };
+        const vk::ImageMemoryBarrier pre_barrier = {
+            .srcAccessMask = params.src_access,
+            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = params.src_image,
+            .subresourceRange = range,
+        };
 
-            const vk::ImageMemoryBarrier post_barrier = {
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask = params.src_access,
-                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = params.src_image,
-                .subresourceRange = range,
-            };
+        const vk::ImageMemoryBarrier post_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = params.src_access,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = params.src_image,
+            .subresourceRange = range,
+        };
 
-            cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
-                                   vk::DependencyFlagBits::eByRegion, {}, {}, pre_barrier);
+        cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
+                               vk::DependencyFlagBits::eByRegion, {}, {}, pre_barrier);
 
-            const bool is_color =
-                static_cast<bool>(params.aspect & vk::ImageAspectFlagBits::eColor);
-            if (is_color) {
-                cmdbuf.clearColorImage(params.src_image, vk::ImageLayout::eTransferDstOptimal,
-                                       MakeClearColorValue(clear.value.color), range);
-            } else {
-                cmdbuf.clearDepthStencilImage(params.src_image,
-                                              vk::ImageLayout::eTransferDstOptimal,
-                                              MakeClearDepthStencilValue(clear.value), range);
-            }
+        const bool is_color =
+            static_cast<bool>(params.aspect & vk::ImageAspectFlagBits::eColor);
+        if (is_color) {
+            cmdbuf.clearColorImage(params.src_image, vk::ImageLayout::eTransferDstOptimal,
+                                   MakeClearColorValue(clear.value.color), range);
+        } else {
+            cmdbuf.clearDepthStencilImage(params.src_image, vk::ImageLayout::eTransferDstOptimal,
+                                          MakeClearDepthStencilValue(clear.value), range);
+        }
 
-            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
-                                   vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
-        });
-        return true;
-    }
-
-    ClearTextureWithRenderpass(surface, clear);
-    return true;
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
+                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
+    });
 }
 
 void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
@@ -485,6 +499,8 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
 
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
+    source.FlushPendingClear();
+    dest.FlushPendingClear();
     renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -587,6 +603,9 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    source.FlushPendingClear();
+    dest.FlushPendingClear();
+
     const bool is_depth_stencil = source.type == VideoCore::SurfaceType::DepthStencil;
     const auto& depth_traits = instance.GetTraits(source.pixel_format);
     if (is_depth_stencil && !depth_traits.blit_support) {
@@ -696,6 +715,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 }
 
 void TextureRuntime::GenerateMipmaps(Surface& surface) {
+    surface.FlushPendingClear();
+
     if (VideoCore::IsCustomFormatCompressed(surface.custom_format)) {
         LOG_ERROR(Render_Vulkan, "Generating mipmaps for compressed formats unsupported!");
         return;
@@ -851,6 +872,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
+    FlushPendingClear();
     runtime.renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -939,6 +961,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 }
 
 void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+    FlushPendingClear();
     const u32 width = material->width;
     const u32 height = material->height;
     const auto color = material->textures[0];
@@ -1013,6 +1036,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
+    FlushPendingClear();
     SCOPE_EXIT({
         scheduler.Finish();
         runtime.download_buffer.Commit(staging.size);
@@ -1102,6 +1126,7 @@ void Surface::ScaleUp(u32 new_scale) {
         return;
     }
 
+    FlushPendingClear();
     res_scale = new_scale;
 
     const bool is_mutable = pixel_format == VideoCore::PixelFormat::RGBA8;
@@ -1178,6 +1203,7 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
 }
 
 vk::ImageView Surface::CopyImageView() noexcept {
+    FlushPendingClear();
     auto& copy_handle = handles[Type::Copy];
     vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
     if (!copy_handle) {

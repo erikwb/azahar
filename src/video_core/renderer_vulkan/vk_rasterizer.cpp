@@ -589,7 +589,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
 
     // Begin rendering
     const auto draw_rect = fb_helper.DrawRect();
-    renderpass_cache.BeginRendering(framebuffer, draw_rect);
+    Surface* color_surface =
+        framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+    Surface* depth_surface =
+        framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
+    renderpass_cache.BeginRendering(framebuffer, draw_rect, color_surface, depth_surface);
 
     // Configure viewport and scissor
     const auto viewport = fb_helper.Viewport();
@@ -679,6 +683,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                 }
             }
             Surface& surface = res_cache.GetTextureSurface(texture);
+            surface.FlushPendingClear();
             Sampler& sampler = res_cache.GetSampler(texture.config);
             const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
             const bool is_feedback_loop = color_view == surface.FramebufferView();
@@ -707,12 +712,14 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         }
         if (texture_index == 0 && texture.config.type == TextureType::Shadow2D) {
             Surface& surface = res_cache.GetTextureSurface(texture);
+            surface.FlushPendingClear();
             Sampler& sampler = res_cache.GetSampler(texture.config);
             surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             bindings[texture_index] = {surface.StorageView(), sampler.Handle()};
             continue;
         }
         Surface& surface = res_cache.GetTextureSurface(texture);
+        surface.FlushPendingClear();
         Sampler& sampler = res_cache.GetSampler(texture.config);
         const bool is_feedback_loop = color_view == surface.FramebufferView();
         const vk::ImageView texture_view =
@@ -761,6 +768,7 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
 
         const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
         Surface& surface = res_cache.GetSurface(surface_id);
+        surface.FlushPendingClear();
         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
         update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
                                      sampler.Handle());
@@ -783,6 +791,7 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
     };
 
     Surface& surface = res_cache.GetTextureCube(config);
+    surface.FlushPendingClear();
     Sampler& sampler = res_cache.GetSampler(texture.config);
     update_queue.AddImageSampler(texture_set, 0, 0, surface.ImageView(), sampler.Handle());
 }
@@ -845,6 +854,7 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
     }
 
     Surface& src_surface = res_cache.GetSurface(src_surface_id);
+    src_surface.FlushPendingClear();
     const u32 scaled_width = src_surface.GetScaledWidth();
     const u32 scaled_height = src_surface.GetScaledHeight();
 

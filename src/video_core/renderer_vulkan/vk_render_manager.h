@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <mutex>
 
 #include "common/math_util.h"
@@ -18,19 +19,18 @@ namespace Vulkan {
 class Instance;
 class Scheduler;
 class Framebuffer;
+class Surface;
 
 struct RenderPass {
     vk::Framebuffer framebuffer;
     vk::RenderPass render_pass;
     vk::Rect2D render_area;
-    vk::ClearValue clear;
-    u32 do_clear;
+    std::array<vk::ClearValue, 2> clear_values{};
+    u32 clear_count{};
 
-    bool operator==(const RenderPass& other) const noexcept {
-        return std::tie(framebuffer, render_pass, render_area, do_clear) ==
-                   std::tie(other.framebuffer, other.render_pass, other.render_area,
-                            other.do_clear) &&
-               std::memcmp(&clear, &other.clear, sizeof(vk::ClearValue)) == 0;
+    bool IsSameActivePass(const RenderPass& other) const noexcept {
+        return render_pass && !other.clear_count && framebuffer == other.framebuffer &&
+               render_area == other.render_area;
     }
 };
 
@@ -43,7 +43,8 @@ public:
     ~RenderManager();
 
     /// Begins a new renderpass with the provided framebuffer as render target.
-    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect);
+    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect,
+                        Surface* color = nullptr, Surface* depth = nullptr);
 
     /// Begins a new renderpass with the provided render state.
     void BeginRendering(const RenderPass& new_pass);
@@ -53,17 +54,23 @@ public:
 
     /// Returns the renderpass associated with the color-depth format pair
     vk::RenderPass GetRenderpass(VideoCore::PixelFormat color, VideoCore::PixelFormat depth,
-                                 bool is_clear);
+                                 bool color_clear, bool depth_clear);
+
+    vk::RenderPass GetRenderpass(VideoCore::PixelFormat color, VideoCore::PixelFormat depth,
+                                 bool is_clear) {
+        return GetRenderpass(color, depth, is_clear, is_clear);
+    }
 
 private:
     /// Creates a renderpass configured appropriately and stores it in cached_renderpasses
     vk::UniqueRenderPass CreateRenderPass(vk::Format color, vk::Format depth,
-                                          vk::AttachmentLoadOp load_op) const;
+                                          vk::AttachmentLoadOp color_load_op,
+                                          vk::AttachmentLoadOp depth_load_op) const;
 
 private:
     const Instance& instance;
     Scheduler& scheduler;
-    vk::UniqueRenderPass cached_renderpasses[NumColorFormats + 1][NumDepthFormats + 1][2];
+    vk::UniqueRenderPass cached_renderpasses[NumColorFormats + 1][NumDepthFormats + 1][4];
     std::mutex cache_mutex;
     std::array<vk::Image, 2> images;
     std::array<vk::ImageAspectFlags, 2> aspects;

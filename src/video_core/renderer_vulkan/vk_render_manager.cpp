@@ -21,8 +21,8 @@ RenderManager::RenderManager(const Instance& instance, Scheduler& scheduler)
 
 RenderManager::~RenderManager() = default;
 
-void RenderManager::BeginRendering(const Framebuffer* framebuffer,
-                                   Common::Rectangle<u32> draw_rect) {
+void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect,
+                                   Surface* color, Surface* depth) {
     const vk::Rect2D render_area = {
         .offset{
             .x = static_cast<s32>(draw_rect.left),
@@ -33,13 +33,83 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
             .height = draw_rect.GetHeight(),
         },
     };
-    const RenderPass new_pass = {
+
+    const PixelFormat color_format = framebuffer->Format(SurfaceType::Color);
+    const PixelFormat depth_format = framebuffer->Format(SurfaceType::Depth);
+
+    bool color_clear = false;
+    bool depth_clear = false;
+    VideoCore::ClearValue color_clear_value{};
+    VideoCore::ClearValue depth_clear_value{};
+
+    if (framebuffer->shadow_rendering) {
+        if (color) {
+            color->FlushPendingClear();
+        }
+        if (depth) {
+            depth->FlushPendingClear();
+        }
+    } else {
+        const bool full_fb_draw = draw_rect.left == 0 && draw_rect.bottom == 0 &&
+                                  draw_rect.right == framebuffer->Width() &&
+                                  draw_rect.top == framebuffer->Height();
+        if (color && color->HasPendingClear()) {
+            if (full_fb_draw && framebuffer->color_level == 0 &&
+                color_format != PixelFormat::Invalid && draw_rect == color->GetScaledRect()) {
+                color_clear_value = color->ConsumePendingClear().value;
+                color_clear = true;
+            } else {
+                color->FlushPendingClear();
+            }
+        }
+        if (depth && depth->HasPendingClear()) {
+            if (full_fb_draw && framebuffer->depth_level == 0 &&
+                depth_format != PixelFormat::Invalid && draw_rect == depth->GetScaledRect()) {
+                depth_clear_value = depth->ConsumePendingClear().value;
+                depth_clear = true;
+            } else {
+                depth->FlushPendingClear();
+            }
+        }
+    }
+
+    RenderPass new_pass = {
         .framebuffer = framebuffer->Handle(),
-        .render_pass = framebuffer->RenderPass(),
+        .render_pass = (color_clear || depth_clear)
+                           ? GetRenderpass(color_format, depth_format, color_clear, depth_clear)
+                           : framebuffer->RenderPass(),
         .render_area = render_area,
-        .clear = {},
-        .do_clear = false,
     };
+
+    if (color_clear || depth_clear) {
+        u32 idx = 0;
+        if (color_format != PixelFormat::Invalid) {
+            if (color_clear) {
+                new_pass.clear_values[idx].color = vk::ClearColorValue{
+                    .float32 = std::array{color_clear_value.color[0], color_clear_value.color[1],
+                                          color_clear_value.color[2], color_clear_value.color[3]},
+                };
+            }
+            idx++;
+        }
+        if (depth_format != PixelFormat::Invalid) {
+            if (depth_clear) {
+                new_pass.clear_values[idx].depthStencil = vk::ClearDepthStencilValue{
+                    .depth = depth_clear_value.depth,
+                    .stencil = depth_clear_value.stencil,
+                };
+            }
+            idx++;
+        }
+        new_pass.clear_count = idx;
+    }
+
+    if (pass.IsSameActivePass(new_pass)) [[likely]] {
+        num_draws++;
+        return;
+    }
+
+    EndRendering();
     images = framebuffer->Images();
     aspects = framebuffer->Aspects();
     shadow_rendering = framebuffer->shadow_rendering;
@@ -47,7 +117,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
 }
 
 void RenderManager::BeginRendering(const RenderPass& new_pass) {
-    if (pass == new_pass) [[likely]] {
+    if (pass.IsSameActivePass(new_pass)) [[likely]] {
         num_draws++;
         return;
     }
@@ -58,8 +128,8 @@ void RenderManager::BeginRendering(const RenderPass& new_pass) {
             .renderPass = info.render_pass,
             .framebuffer = info.framebuffer,
             .renderArea = info.render_area,
-            .clearValueCount = info.do_clear ? 1u : 0u,
-            .pClearValues = &info.clear,
+            .clearValueCount = info.clear_count,
+            .pClearValues = info.clear_count ? info.clear_values.data() : nullptr,
         };
         cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
     });
@@ -138,7 +208,8 @@ void RenderManager::EndRendering() {
 }
 
 vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
-                                            VideoCore::PixelFormat depth, bool is_clear) {
+                                            VideoCore::PixelFormat depth, bool color_clear,
+                                            bool depth_clear) {
     std::scoped_lock lock{cache_mutex};
 
     const u32 color_index =
@@ -151,20 +222,24 @@ vk::RenderPass RenderManager::GetRenderpass(VideoCore::PixelFormat color,
     ASSERT_MSG(color_index <= NumColorFormats && depth_index <= NumDepthFormats,
                "Invalid color index {} and/or depth_index {}", color_index, depth_index);
 
-    vk::UniqueRenderPass& renderpass = cached_renderpasses[color_index][depth_index][is_clear];
+    const u32 clear_index = (color_clear ? 1u : 0u) | (depth_clear ? 2u : 0u);
+    vk::UniqueRenderPass& renderpass = cached_renderpasses[color_index][depth_index][clear_index];
     if (!renderpass) {
         const vk::Format color_format = instance.GetTraits(color).native;
         const vk::Format depth_format = instance.GetTraits(depth).native;
-        const vk::AttachmentLoadOp load_op =
-            is_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
-        renderpass = CreateRenderPass(color_format, depth_format, load_op);
+        const vk::AttachmentLoadOp color_load_op =
+            color_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
+        const vk::AttachmentLoadOp depth_load_op =
+            depth_clear ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad;
+        renderpass = CreateRenderPass(color_format, depth_format, color_load_op, depth_load_op);
     }
 
     return *renderpass;
 }
 
 vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Format depth,
-                                                     vk::AttachmentLoadOp load_op) const {
+                                                     vk::AttachmentLoadOp color_load_op,
+                                                     vk::AttachmentLoadOp depth_load_op) const {
     u32 attachment_count = 0;
     std::array<vk::AttachmentDescription, 2> attachments;
 
@@ -176,7 +251,7 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
     if (color != vk::Format::eUndefined) {
         attachments[attachment_count] = vk::AttachmentDescription{
             .format = color,
-            .loadOp = load_op,
+            .loadOp = color_load_op,
             .storeOp = vk::AttachmentStoreOp::eStore,
             .stencilLoadOp = vk::AttachmentLoadOp::eDontCare,
             .stencilStoreOp = vk::AttachmentStoreOp::eDontCare,
@@ -195,9 +270,9 @@ vk::UniqueRenderPass RenderManager::CreateRenderPass(vk::Format color, vk::Forma
     if (depth != vk::Format::eUndefined) {
         attachments[attachment_count] = vk::AttachmentDescription{
             .format = depth,
-            .loadOp = load_op,
+            .loadOp = depth_load_op,
             .storeOp = vk::AttachmentStoreOp::eStore,
-            .stencilLoadOp = load_op,
+            .stencilLoadOp = depth_load_op,
             .stencilStoreOp = vk::AttachmentStoreOp::eStore,
             .initialLayout = vk::ImageLayout::eGeneral,
             .finalLayout = vk::ImageLayout::eGeneral,

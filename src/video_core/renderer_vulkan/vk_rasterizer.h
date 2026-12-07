@@ -159,6 +159,8 @@ private:
     u32 uniform_size_aligned_vs;
     u32 uniform_size_aligned_fs;
     bool async_shaders{false};
+    std::array<std::pair<vk::ImageView, vk::Sampler>, 3> last_texture_bindings{};
+    bool last_texture_bindings_valid{false};
 };
 
 } // namespace Vulkan

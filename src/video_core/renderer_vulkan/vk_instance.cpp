@@ -460,8 +460,14 @@ bool Instance::CreateDevice() {
     external_memory_host = add_extension(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     tooling_info = add_extension(VK_EXT_TOOLING_INFO_EXTENSION_NAME, is_moltenvk,
                                  "function pointer is not exposed by MoltenVK");
+    const bool blacklist_timeline_semaphores =
+#ifdef ANDROID
+        is_qualcomm || is_turnip;
+#else
+        is_qualcomm;
+#endif
     const bool has_timeline_semaphores =
-        add_extension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, is_qualcomm || is_turnip,
+        add_extension(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, blacklist_timeline_semaphores,
                       "it is broken on Qualcomm drivers");
     const bool has_portability_subset = add_extension(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
     const bool has_extended_dynamic_state =

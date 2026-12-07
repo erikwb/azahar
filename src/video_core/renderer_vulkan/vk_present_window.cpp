@@ -295,6 +295,7 @@ void PresentWindow::Present(Frame* frame) {
         present_queue.push(frame);
         frame_cv.notify_one();
     });
+    scheduler.DispatchWork();
 }
 
 void PresentWindow::WaitPresent() {
@@ -475,8 +476,8 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
                          MakeImageCopy(frame->width, frame->height, extent.width, extent.height));
     }
 
-    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
-                           vk::PipelineStageFlagBits::eAllCommands,
+    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                           vk::PipelineStageFlagBits::eBottomOfPipe,
                            vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
 
     cmdbuf.end();
@@ -515,7 +516,7 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
 vk::RenderPass PresentWindow::CreateRenderpass() {
     const vk::AttachmentReference color_ref = {
         .attachment = 0,
-        .layout = vk::ImageLayout::eGeneral,
+        .layout = vk::ImageLayout::eColorAttachmentOptimal,
     };
 
     const vk::SubpassDescription subpass = {

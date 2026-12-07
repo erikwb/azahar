@@ -337,9 +337,9 @@ void FragmentModule::WriteLighting() {
 
     Id shadow{ConstF32(1.f, 1.f, 1.f, 1.f)};
     if (lighting.enable_shadow) {
-        shadow = OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[lighting.shadow_selector]);
+        shadow = Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[lighting.shadow_selector]));
         if (lighting.shadow_invert) {
-            shadow = OpFSub(vec_ids.Get(4), ConstF32(1.f, 1.f, 1.f, 1.f), shadow);
+            shadow = Relaxed(OpFSub(vec_ids.Get(4), ConstF32(1.f, 1.f, 1.f, 1.f), shadow));
         }
     }
 
@@ -365,6 +365,7 @@ void FragmentModule::WriteLighting() {
 
     // Samples the specified lookup table for specular lighting
     const Id view{OpLoad(vec_ids.Get(3), view_id)};
+    const Id normalized_view{OpNormalize(vec_ids.Get(3), view)};
     const auto get_lut_value = [&](LightingRegs::LightingSampler sampler, u32 light_num,
                                    LightingRegs::LightingLutInput input, bool abs) -> Id {
         Id index{};
@@ -373,11 +374,10 @@ void FragmentModule::WriteLighting() {
             index = OpDot(f32_id, normal, OpNormalize(vec_ids.Get(3), half_vector));
             break;
         case LightingRegs::LightingLutInput::VH:
-            index = OpDot(f32_id, OpNormalize(vec_ids.Get(3), view),
-                          OpNormalize(vec_ids.Get(3), half_vector));
+            index = OpDot(f32_id, normalized_view, OpNormalize(vec_ids.Get(3), half_vector));
             break;
         case LightingRegs::LightingLutInput::NV:
-            index = OpDot(f32_id, normal, OpNormalize(vec_ids.Get(3), view));
+            index = OpDot(f32_id, normal, normalized_view);
             break;
         case LightingRegs::LightingLutInput::LN:
             index = OpDot(f32_id, light_vector, normal);
@@ -444,23 +444,26 @@ void FragmentModule::WriteLighting() {
             light_vector = OpFAdd(vec_ids.Get(3), light_position, view);
         }
 
-        light_distance = OpLength(f32_id, light_vector);
+        if (light_config.dist_atten_enable) {
+            light_distance = OpLength(f32_id, light_vector);
+        }
         light_vector = OpNormalize(vec_ids.Get(3), light_vector);
 
         spot_dir = GetLightMember(5);
-        half_vector = OpFAdd(vec_ids.Get(3), OpNormalize(vec_ids.Get(3), view), light_vector);
+        half_vector = OpFAdd(vec_ids.Get(3), normalized_view, light_vector);
 
         // Compute dot product of light_vector and normal, adjust if lighting is one-sided or
         // two-sided
         if (light_config.two_sided_diffuse) {
-            dot_product = OpFAbs(f32_id, OpDot(f32_id, light_vector, normal));
+            dot_product = Relaxed(OpFAbs(f32_id, OpDot(f32_id, light_vector, normal)));
         } else {
-            dot_product = OpFMax(f32_id, OpDot(f32_id, light_vector, normal), ConstF32(0.f));
+            dot_product =
+                Relaxed(OpFMax(f32_id, OpDot(f32_id, light_vector, normal), ConstF32(0.f)));
         }
 
         // If enabled, clamp specular component if lighting result is zero
         if (lighting.clamp_highlights) {
-            clamp_highlights = OpFSign(f32_id, dot_product);
+            clamp_highlights = Relaxed(OpFSign(f32_id, dot_product));
         }
 
         // If enabled, compute spot light attenuation value
@@ -471,7 +474,7 @@ void FragmentModule::WriteLighting() {
             const Id value{
                 get_lut_value(LightingRegs::SpotlightAttenuationSampler(light_config.num),
                               light_config.num, lighting.lut_sp.type, lighting.lut_sp.abs_input)};
-            spot_atten = OpFMul(f32_id, ConstF32(lighting.lut_sp.GetScale()), value);
+            spot_atten = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_sp.GetScale()), value));
         }
 
         // If enabled, compute distance attenuation value
@@ -489,9 +492,9 @@ void FragmentModule::WriteLighting() {
         if (light_config.geometric_factor_0 || light_config.geometric_factor_1) {
             geo_factor = OpDot(f32_id, half_vector, half_vector);
             const Id dot_div_geo{
-                OpFMin(f32_id, OpFDiv(f32_id, dot_product, geo_factor), ConstF32(1.f))};
+                Relaxed(OpFMin(f32_id, OpFDiv(f32_id, dot_product, geo_factor), ConstF32(1.f)))};
             const Id is_geo_factor_zero{OpFOrdEqual(bool_id, geo_factor, ConstF32(0.f))};
-            geo_factor = OpSelect(f32_id, is_geo_factor_zero, ConstF32(0.f), dot_div_geo);
+            geo_factor = Relaxed(OpSelect(f32_id, is_geo_factor_zero, ConstF32(0.f), dot_div_geo));
         }
 
         // Specular 0 component
@@ -503,12 +506,13 @@ void FragmentModule::WriteLighting() {
             const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution0,
                                          light_config.num, lighting.lut_d0.type,
                                          lighting.lut_d0.abs_input)};
-            d0_lut_value = OpFMul(f32_id, ConstF32(lighting.lut_d0.GetScale()), value);
+            d0_lut_value = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_d0.GetScale()), value));
         }
 
-        Id specular_0{OpVectorTimesScalar(vec_ids.Get(3), GetLightMember(0), d0_lut_value)};
+        Id specular_0{
+            Relaxed(OpVectorTimesScalar(vec_ids.Get(3), Relaxed(GetLightMember(0)), d0_lut_value))};
         if (light_config.geometric_factor_0) {
-            specular_0 = OpVectorTimesScalar(vec_ids.Get(3), specular_0, geo_factor);
+            specular_0 = Relaxed(OpVectorTimesScalar(vec_ids.Get(3), specular_0, geo_factor));
         }
 
         // If enabled, lookup ReflectRed value, otherwise, 1.0 is used
@@ -520,7 +524,7 @@ void FragmentModule::WriteLighting() {
                                          light_config.num, lighting.lut_rr.type,
                                          lighting.lut_rr.abs_input)};
 
-            refl_value_r = OpFMul(f32_id, ConstF32(lighting.lut_rr.GetScale()), value);
+            refl_value_r = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_rr.GetScale()), value));
         }
 
         // If enabled, lookup ReflectGreen value, otherwise, ReflectRed value is used
@@ -532,7 +536,7 @@ void FragmentModule::WriteLighting() {
                                          light_config.num, lighting.lut_rg.type,
                                          lighting.lut_rg.abs_input)};
 
-            refl_value_g = OpFMul(f32_id, ConstF32(lighting.lut_rg.GetScale()), value);
+            refl_value_g = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_rg.GetScale()), value));
         }
 
         // If enabled, lookup ReflectBlue value, otherwise, ReflectRed value is used
@@ -543,7 +547,7 @@ void FragmentModule::WriteLighting() {
             const Id value{get_lut_value(LightingRegs::LightingSampler::ReflectBlue,
                                          light_config.num, lighting.lut_rb.type,
                                          lighting.lut_rb.abs_input)};
-            refl_value_b = OpFMul(f32_id, ConstF32(lighting.lut_rb.GetScale()), value);
+            refl_value_b = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_rb.GetScale()), value));
         }
 
         // Specular 1 component
@@ -555,17 +559,17 @@ void FragmentModule::WriteLighting() {
             const Id value{get_lut_value(LightingRegs::LightingSampler::Distribution1,
                                          light_config.num, lighting.lut_d1.type,
                                          lighting.lut_d1.abs_input)};
-            d1_lut_value = OpFMul(f32_id, ConstF32(lighting.lut_d1.GetScale()), value);
+            d1_lut_value = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_d1.GetScale()), value));
         }
 
-        const Id refl_value{
-            OpCompositeConstruct(vec_ids.Get(3), refl_value_r, refl_value_g, refl_value_b)};
-        const Id light_specular_1{GetLightMember(1)};
-        Id specular_1{OpFMul(vec_ids.Get(3),
-                             OpVectorTimesScalar(vec_ids.Get(3), refl_value, d1_lut_value),
-                             light_specular_1)};
+        const Id refl_value{Relaxed(
+            OpCompositeConstruct(vec_ids.Get(3), refl_value_r, refl_value_g, refl_value_b))};
+        const Id light_specular_1{Relaxed(GetLightMember(1))};
+        Id specular_1{Relaxed(OpFMul(
+            vec_ids.Get(3), Relaxed(OpVectorTimesScalar(vec_ids.Get(3), refl_value, d1_lut_value)),
+            light_specular_1))};
         if (light_config.geometric_factor_1) {
-            specular_1 = OpVectorTimesScalar(vec_ids.Get(3), specular_1, geo_factor);
+            specular_1 = Relaxed(OpVectorTimesScalar(vec_ids.Get(3), specular_1, geo_factor));
         }
 
         // Fresnel
@@ -576,74 +580,78 @@ void FragmentModule::WriteLighting() {
             // Lookup fresnel LUT value
             Id value{get_lut_value(LightingRegs::LightingSampler::Fresnel, light_config.num,
                                    lighting.lut_fr.type, lighting.lut_fr.abs_input)};
-            value = OpFMul(f32_id, ConstF32(lighting.lut_fr.GetScale()), value);
+            value = Relaxed(OpFMul(f32_id, ConstF32(lighting.lut_fr.GetScale()), value));
 
             // Enabled for diffuse lighting alpha component
             if (lighting.enable_primary_alpha) {
-                diffuse_sum = OpCompositeInsert(vec_ids.Get(4), value, diffuse_sum, 3);
+                diffuse_sum = Relaxed(OpCompositeInsert(vec_ids.Get(4), value, diffuse_sum, 3));
             }
 
             // Enabled for the specular lighting alpha component
             if (lighting.enable_secondary_alpha) {
-                specular_sum = OpCompositeInsert(vec_ids.Get(4), value, specular_sum, 3);
+                specular_sum = Relaxed(OpCompositeInsert(vec_ids.Get(4), value, specular_sum, 3));
             }
         }
 
         const bool shadow_primary_enable = lighting.shadow_primary && light_config.shadow_enable;
         const bool shadow_secondary_enable =
             lighting.shadow_secondary && light_config.shadow_enable;
-        const Id shadow_rgb{OpVectorShuffle(vec_ids.Get(3), shadow, shadow, 0, 1, 2)};
+        const Id shadow_rgb{Relaxed(OpVectorShuffle(vec_ids.Get(3), shadow, shadow, 0, 1, 2))};
 
-        const Id light_diffuse{GetLightMember(2)};
-        const Id light_ambient{GetLightMember(3)};
-        const Id diffuse_mul_dot{OpVectorTimesScalar(vec_ids.Get(3), light_diffuse, dot_product)};
+        const Id light_diffuse{Relaxed(GetLightMember(2))};
+        const Id light_ambient{Relaxed(GetLightMember(3))};
+        const Id diffuse_mul_dot{
+            Relaxed(OpVectorTimesScalar(vec_ids.Get(3), light_diffuse, dot_product))};
 
         // Compute primary fragment color (diffuse lighting) function
-        Id diffuse_sum_rgb{OpFAdd(vec_ids.Get(3), diffuse_mul_dot, light_ambient)};
-        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, dist_atten);
-        diffuse_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, spot_atten);
+        Id diffuse_sum_rgb{Relaxed(OpFAdd(vec_ids.Get(3), diffuse_mul_dot, light_ambient))};
+        diffuse_sum_rgb = Relaxed(OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, dist_atten));
+        diffuse_sum_rgb = Relaxed(OpVectorTimesScalar(vec_ids.Get(3), diffuse_sum_rgb, spot_atten));
         if (shadow_primary_enable) {
-            diffuse_sum_rgb = OpFMul(vec_ids.Get(3), diffuse_sum_rgb, shadow_rgb);
+            diffuse_sum_rgb = Relaxed(OpFMul(vec_ids.Get(3), diffuse_sum_rgb, shadow_rgb));
         }
 
         // Compute secondary fragment color (specular lighting) function
-        const Id specular_01{OpFAdd(vec_ids.Get(3), specular_0, specular_1)};
-        Id specular_sum_rgb{OpVectorTimesScalar(vec_ids.Get(3), specular_01, clamp_highlights)};
-        specular_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, dist_atten);
-        specular_sum_rgb = OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, spot_atten);
+        const Id specular_01{Relaxed(OpFAdd(vec_ids.Get(3), specular_0, specular_1))};
+        Id specular_sum_rgb{
+            Relaxed(OpVectorTimesScalar(vec_ids.Get(3), specular_01, clamp_highlights))};
+        specular_sum_rgb =
+            Relaxed(OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, dist_atten));
+        specular_sum_rgb =
+            Relaxed(OpVectorTimesScalar(vec_ids.Get(3), specular_sum_rgb, spot_atten));
         if (shadow_secondary_enable) {
-            specular_sum_rgb = OpFMul(vec_ids.Get(3), specular_sum_rgb, shadow_rgb);
+            specular_sum_rgb = Relaxed(OpFMul(vec_ids.Get(3), specular_sum_rgb, shadow_rgb));
         }
 
         // Accumulate the fragment colors
-        const Id diffuse_sum_rgba{PadVectorF32(diffuse_sum_rgb, vec_ids.Get(4), 0.f)};
-        const Id specular_sum_rgba{PadVectorF32(specular_sum_rgb, vec_ids.Get(4), 0.f)};
-        diffuse_sum = OpFAdd(vec_ids.Get(4), diffuse_sum, diffuse_sum_rgba);
-        specular_sum = OpFAdd(vec_ids.Get(4), specular_sum, specular_sum_rgba);
+        const Id diffuse_sum_rgba{Relaxed(PadVectorF32(diffuse_sum_rgb, vec_ids.Get(4), 0.f))};
+        const Id specular_sum_rgba{Relaxed(PadVectorF32(specular_sum_rgb, vec_ids.Get(4), 0.f))};
+        diffuse_sum = Relaxed(OpFAdd(vec_ids.Get(4), diffuse_sum, diffuse_sum_rgba));
+        specular_sum = Relaxed(OpFAdd(vec_ids.Get(4), specular_sum, specular_sum_rgba));
     }
 
     // Apply shadow attenuation to alpha components if enabled
     if (lighting.shadow_alpha) {
-        const Id shadow_a{OpCompositeExtract(f32_id, shadow, 3)};
+        const Id shadow_a{Relaxed(OpCompositeExtract(f32_id, shadow, 3))};
         const Id shadow_a_vec{
-            OpCompositeConstruct(vec_ids.Get(4), ConstF32(1.f, 1.f, 1.f), shadow_a)};
+            Relaxed(OpCompositeConstruct(vec_ids.Get(4), ConstF32(1.f, 1.f, 1.f), shadow_a))};
         if (lighting.enable_primary_alpha) {
-            diffuse_sum = OpFMul(vec_ids.Get(4), diffuse_sum, shadow_a_vec);
+            diffuse_sum = Relaxed(OpFMul(vec_ids.Get(4), diffuse_sum, shadow_a_vec));
         }
         if (lighting.enable_secondary_alpha) {
-            specular_sum = OpFMul(vec_ids.Get(4), specular_sum, shadow_a_vec);
+            specular_sum = Relaxed(OpFMul(vec_ids.Get(4), specular_sum, shadow_a_vec));
         }
     }
 
     // Sum final lighting result
-    const Id lighting_global_ambient{GetShaderDataMember(vec_ids.Get(3), ConstS32(23))};
+    const Id lighting_global_ambient{Relaxed(GetShaderDataMember(vec_ids.Get(3), ConstS32(23)))};
     const Id lighting_global_ambient_rgba{
-        PadVectorF32(lighting_global_ambient, vec_ids.Get(4), 0.f)};
+        Relaxed(PadVectorF32(lighting_global_ambient, vec_ids.Get(4), 0.f))};
     const Id zero_vec{ConstF32(0.f, 0.f, 0.f, 0.f)};
     const Id one_vec{ConstF32(1.f, 1.f, 1.f, 1.f)};
-    diffuse_sum = OpFAdd(vec_ids.Get(4), diffuse_sum, lighting_global_ambient_rgba);
-    primary_fragment_color = OpFClamp(vec_ids.Get(4), diffuse_sum, zero_vec, one_vec);
-    secondary_fragment_color = OpFClamp(vec_ids.Get(4), specular_sum, zero_vec, one_vec);
+    diffuse_sum = Relaxed(OpFAdd(vec_ids.Get(4), diffuse_sum, lighting_global_ambient_rgba));
+    primary_fragment_color = Relaxed(OpFClamp(vec_ids.Get(4), diffuse_sum, zero_vec, one_vec));
+    secondary_fragment_color = Relaxed(OpFClamp(vec_ids.Get(4), specular_sum, zero_vec, one_vec));
 }
 
 void FragmentModule::WriteTevStage(s32 index) {
@@ -1342,10 +1350,10 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
     const Id lut_index_y{OpBitwiseAnd(i32_id, lut_index, ConstS32(3))};
     const Id lut_offset{GetShaderDataMember(i32_id, ConstS32(18), lut_index_x, lut_index_y)};
     const Id coord{OpIAdd(i32_id, lut_offset, index)};
-    const Id entry{OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord)};
-    const Id entry_r{OpCompositeExtract(f32_id, entry, 0)};
-    const Id entry_g{OpCompositeExtract(f32_id, entry, 1)};
-    return OpFma(f32_id, entry_g, delta, entry_r);
+    const Id entry{Relaxed(OpImageFetch(vec_ids.Get(4), texture_buffer_lut_lf, coord))};
+    const Id entry_r{Relaxed(OpCompositeExtract(f32_id, entry, 0))};
+    const Id entry_g{Relaxed(OpCompositeExtract(f32_id, entry, 1))};
+    return Relaxed(OpFma(f32_id, entry_g, delta, entry_r));
 }
 
 Id FragmentModule::GetSource(TevStageConfig::Source source, s32 index) {

@@ -239,18 +239,16 @@ void RasterizerVulkan::SyncDrawState() {
         (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0)
             ? static_cast<u32>(regs.framebuffer.output_merger.stencil_test.write_mask)
             : 0;
-    // SyncDepthTest();
-    const bool test_enabled = regs.framebuffer.output_merger.depth_test_enable == 1 ||
-                              regs.framebuffer.output_merger.depth_write_enable == 1;
+    // SyncDepthTest() / SyncDepthWriteMask();
+    const bool write_enable = (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
+                               regs.framebuffer.output_merger.depth_write_enable);
+    const bool test_enabled = regs.framebuffer.output_merger.depth_test_enable == 1 || write_enable;
     const auto compare_op = regs.framebuffer.output_merger.depth_test_enable == 1
                                 ? regs.framebuffer.output_merger.depth_test_func.Value()
                                 : Pica::FramebufferRegs::CompareFunc::Always;
 
     pipeline_info.state.depth_stencil.depth_test_enable.Assign(test_enabled);
     pipeline_info.state.depth_stencil.depth_compare_op.Assign(compare_op);
-    // SyncDepthWriteMask();
-    const bool write_enable = (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
-                               regs.framebuffer.output_merger.depth_write_enable);
     pipeline_info.state.depth_stencil.depth_write_enable.Assign(write_enable);
 }
 
@@ -571,14 +569,24 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
     const bool has_stencil = regs.framebuffer.HasStencil();
 
+    const PAddr color_addr = regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
+    const PAddr depth_addr = regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress();
     const bool write_color_fb = shadow_rendering || pipeline_info.GetFinalColorWriteMask(instance);
     const bool write_depth_fb = pipeline_info.IsDepthWriteEnabled();
-    const bool using_color_fb =
-        regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
-    const bool using_depth_fb =
-        !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
+    const bool using_color_fb = color_addr != 0 && write_color_fb;
+    bool using_depth_fb =
+        !shadow_rendering && depth_addr != 0 &&
         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
+    if (!using_depth_fb && !shadow_rendering && using_color_fb && depth_addr != 0) {
+        const auto color_fmt =
+            VideoCore::PixelFormatFromColorFormat(regs.framebuffer.framebuffer.color_format);
+        const auto depth_fmt =
+            VideoCore::PixelFormatFromDepthFormat(regs.framebuffer.framebuffer.depth_format);
+        if (renderpass_cache.HasActivePassWithDepth(color_addr, depth_addr, color_fmt, depth_fmt)) {
+            using_depth_fb = true;
+        }
+    }
 
     const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     const Framebuffer* framebuffer = fb_helper.Framebuffer();
@@ -620,7 +628,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     UploadUniforms(accelerate);
 
     // Begin rendering
-    renderpass_cache.BeginRendering(framebuffer, draw_rect);
+    Surface* color_surface =
+        framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+    Surface* depth_surface =
+        framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
+    renderpass_cache.BeginRendering(framebuffer, draw_rect, color_surface, depth_surface);
 
     // Draw the vertex batch once for every viewport wrap
     bool succeeded = true;
@@ -710,6 +722,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
             switch (texture.config.type.Value()) {
             case TextureType::Shadow2D: {
                 Surface& surface = res_cache.GetTextureSurface(texture);
+                surface.FlushPendingClear();
                 Sampler& sampler = res_cache.GetSampler(texture.config);
                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
                 update_queue.AddImageSampler(texture_set, texture_index, 0, surface.StorageView(),
@@ -731,6 +744,10 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
 
         // Bind the texture provided by the rasterizer cache
         Surface& surface = res_cache.GetTextureSurface(texture);
+        surface.FlushPendingClear();
+        if (renderpass_cache.IsActiveDepthImage(surface.Image())) {
+            renderpass_cache.EndRendering();
+        }
         Sampler& sampler = res_cache.GetSampler(texture.config);
         const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
         const bool is_feedback_loop = color_view == surface.FramebufferView();
@@ -770,6 +787,7 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
         const u32 shadow_texture_unit = regs.lighting.config0.shadow_selector.Value();
         const auto shadow_texture = regs.texturing.GetTextures()[shadow_texture_unit];
         Surface& shadow_surface = res_cache.GetTextureSurface(shadow_texture);
+        shadow_surface.FlushPendingClear();
         update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
     } else {
         if (instance.IsNullDescriptorSupported()) {
@@ -798,6 +816,7 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
 
         const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
         Surface& surface = res_cache.GetSurface(surface_id);
+        surface.FlushPendingClear();
         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
         update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
                                      sampler.Handle());
@@ -820,6 +839,7 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
     };
 
     Surface& surface = res_cache.GetTextureCube(config);
+    surface.FlushPendingClear();
     Sampler& sampler = res_cache.GetSampler(texture.config);
     update_queue.AddImageSampler(texture_set, 0, 0, surface.ImageView(), sampler.Handle());
 }
@@ -912,6 +932,7 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
     res_cache.MarkDebugUsage(src_surface_id, VideoCore::SurfaceUsageBits::Display);
 
     Surface& src_surface = res_cache.GetSurface(src_surface_id);
+    src_surface.FlushPendingClear();
     const u32 scaled_width = src_surface.GetScaledWidth();
     const u32 scaled_height = src_surface.GetScaledHeight();
 

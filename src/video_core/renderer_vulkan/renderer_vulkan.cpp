@@ -238,7 +238,16 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
                                     bool flipped) {
     if (!Settings::values.use_skip_duplicate_frames.GetValue() ||
         Core::PerfStats::game_frames_updated) {
-        Frame* frame = window.GetRenderFrame();
+        Frame* frame = (isSecondaryWindow && window.UsesPresentThread())
+                           ? window.TryGetRenderFrame()
+                           : window.GetRenderFrame();
+        if (!frame) {
+            if (secondaryWindowEnabled && isSecondaryWindow) {
+                Core::PerfStats::game_frames_updated = false;
+                screenRendered = true;
+            }
+            return;
+        }
 
         if (layout.width != frame->width || layout.height != frame->height) {
             window.WaitPresent();

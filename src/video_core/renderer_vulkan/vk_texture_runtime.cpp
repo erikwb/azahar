@@ -866,16 +866,18 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
     }
 
     const bool need_format_list = is_mutable && instance.IsImageFormatListSupported();
+    const bool debug_names = instance.HasDebuggingToolAttached();
     handles[Type::Base].Create(width, height, levels, texture_type, format,
                                vk::SampleCountFlagBits::e1, usage, flags, traits.aspect,
-                               need_format_list, DebugName(false));
+                               need_format_list, debug_names ? DebugName(false) : std::string{});
     raw_images.emplace_back(handles[Type::Base].image);
 
     // Upscaled image
     if (res_scale != 1) {
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, vk::SampleCountFlagBits::e1, usage, flags,
-                                     traits.aspect, need_format_list, DebugName(true));
+                                     traits.aspect, need_format_list,
+                                     debug_names ? DebugName(true) : std::string{});
         raw_images.emplace_back(handles[Type::Scaled].image);
     }
 
@@ -884,7 +886,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
             vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect,
-            need_format_list, DebugName(true, false, sample_count));
+            need_format_list, debug_names ? DebugName(true, false, sample_count) : std::string{});
         raw_images.emplace_back(handles[Type::MultiSampled].image);
     }
 
@@ -921,7 +923,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
         flags |= vk::ImageCreateFlagBits::eCubeCompatible;
     }
 
-    const std::string debug_name = DebugName(false, true);
+    const bool debug_names = instance.HasDebuggingToolAttached();
+    const std::string debug_name = debug_names ? DebugName(false, true) : std::string{};
     handles[Type::Base].Create(mat->width, mat->height, levels, texture_type, format,
                                vk::SampleCountFlagBits::e1, traits.usage, flags, traits.aspect,
                                false, debug_name);
@@ -937,7 +940,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
             vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
-            DebugName(res_scale != 1, true, sample_count));
+            debug_names ? DebugName(res_scale != 1, true, sample_count) : std::string{});
         raw_images.emplace_back(handles[Type::MultiSampled].image);
     }
     if (has_normal) {
@@ -1244,13 +1247,20 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
         flags |= vk::ImageCreateFlagBits::eMutableFormat;
     }
 
+    const bool need_format_list = is_mutable && instance.IsImageFormatListSupported();
+    const bool debug_names = instance.HasDebuggingToolAttached();
+
     const bool res_scale_modified = res_scale != new_scale;
     if (res_scale_modified && new_scale > 1) {
+        if (handles[Type::Scaled].image || handles[Type::Copy].image) {
+            scheduler.MakeDirty(StateFlags::DescriptorSets);
+        }
         res_scale = new_scale;
 
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      traits.native, vk::SampleCountFlagBits::e1, traits.usage,
-                                     flags, traits.aspect, false, DebugName(true));
+                                     flags, traits.aspect, need_format_list,
+                                     debug_names ? DebugName(true) : std::string{});
         current = Type::Scaled;
 
         handles[Type::Copy].Destroy();
@@ -1277,11 +1287,15 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
     }
 
     if ((res_scale_modified || sample_count != new_sample_count) && new_sample_count > 1) {
+        if (handles[Type::MultiSampled].image) {
+            scheduler.MakeDirty(StateFlags::DescriptorSets);
+        }
         sample_count = new_sample_count;
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
-            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
-            DebugName(res_scale != 1, false, sample_count));
+            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect,
+            need_format_list,
+            debug_names ? DebugName(res_scale != 1, false, sample_count) : std::string{});
 
         // The multi-sampled image is just a transient image that is almost always immediately
         // resolved into the current image, and should not be representative of the entire surface!
@@ -1754,10 +1768,13 @@ Sampler::~Sampler() = default;
 DebugScope::DebugScope(TextureRuntime& runtime, Common::Vec4f color, std::string_view label)
     : scheduler{runtime.GetScheduler()},
       has_debug_tool{runtime.GetInstance().HasDebuggingToolAttached()} {
-    if (!has_debug_tool) {
-        return;
+    if (has_debug_tool) [[unlikely]] {
+        Begin(color, std::string(label));
     }
-    scheduler.Record([color, label = std::string(label)](vk::CommandBuffer cmdbuf) {
+}
+
+void DebugScope::Begin(Common::Vec4f color, std::string label) {
+    scheduler.Record([color, label = std::move(label)](vk::CommandBuffer cmdbuf) {
         const vk::DebugUtilsLabelEXT debug_label = {
             .pLabelName = label.data(),
             .color = std::array{color[0], color[1], color[2], color[3]},

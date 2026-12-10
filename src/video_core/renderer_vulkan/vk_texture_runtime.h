@@ -457,12 +457,19 @@ class DebugScope {
 public:
     template <typename... T>
     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f color,
-                        fmt::format_string<T...> format, T... args)
-        : DebugScope{runtime, color, fmt::format(format, std::forward<T>(args)...)} {}
+                        fmt::format_string<T...> format, T&&... args)
+        : scheduler{runtime.GetScheduler()},
+          has_debug_tool{runtime.GetInstance().HasDebuggingToolAttached()} {
+        if (has_debug_tool) [[unlikely]] {
+            Begin(color, fmt::format(format, std::forward<T>(args)...));
+        }
+    }
     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f color, std::string_view label);
     ~DebugScope();
 
 private:
+    void Begin(Common::Vec4f color, std::string label);
+
     Scheduler& scheduler;
     bool has_debug_tool;
 };

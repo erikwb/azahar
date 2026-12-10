@@ -3,6 +3,16 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <string>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <sys/syscall.h>
+#include <utility>
+#include <vector>
+#endif
 
 #include "common/error.h"
 #include "common/logging/log.h"
@@ -119,5 +129,207 @@ void SetCurrentThreadName(const char*) {
 #endif
 
 #endif
+
+#if defined(__linux__) && !defined(__ANDROID__)
+namespace {
+
+struct CpuTopology {
+    bool heterogeneous{false};
+    bool has_default_mask{false};
+    cpu_set_t default_mask{};
+    cpu_set_t prime_mask{};
+    cpu_set_t mid_big_mask{};
+    int prime_count{0};
+    int mid_big_count{0};
+    int max_cap{0};
+};
+
+const CpuTopology& GetCpuTopology() {
+    static const CpuTopology topo = [] {
+        CpuTopology result{};
+        CPU_ZERO(&result.default_mask);
+        CPU_ZERO(&result.prime_mask);
+        CPU_ZERO(&result.mid_big_mask);
+
+        if (sched_getaffinity(0, sizeof(result.default_mask), &result.default_mask) == 0) {
+            result.has_default_mask = true;
+        }
+
+        std::vector<std::pair<int, int>> cpu_caps;
+        int min_cap = std::numeric_limits<int>::max();
+        int max_cap = 0;
+        std::error_code ec;
+        for (const auto& entry :
+             std::filesystem::directory_iterator("/sys/devices/system/cpu", ec)) {
+            const auto name = entry.path().filename().string();
+            if (name.rfind("cpu", 0) != 0 || name.size() <= 3 ||
+                !std::isdigit(static_cast<unsigned char>(name[3]))) {
+                continue;
+            }
+            std::ifstream f(entry.path() / "cpu_capacity");
+            int cap = 0;
+            if (f >> cap && cap > 0) {
+                const int cpu_id = std::stoi(name.substr(3));
+                if (cpu_id >= 0 && cpu_id < CPU_SETSIZE) {
+                    cpu_caps.emplace_back(cpu_id, cap);
+                    min_cap = std::min(min_cap, cap);
+                    max_cap = std::max(max_cap, cap);
+                }
+            }
+        }
+
+        if (max_cap <= 0 || min_cap * 4 >= max_cap * 3) {
+            return result;
+        }
+
+        result.heterogeneous = true;
+        result.max_cap = max_cap;
+
+        int distinct_prime = 0;
+        int distinct_mid = 0;
+        for (const auto& [cpu_id, cap] : cpu_caps) {
+            if (cap * 10 >= max_cap * 9) {
+                distinct_prime++;
+            } else if (cap * 2 > max_cap) {
+                distinct_mid++;
+            }
+        }
+        const bool has_split_tiers = distinct_prime > 0 && distinct_mid > 0;
+
+        for (const auto& [cpu_id, cap] : cpu_caps) {
+            const bool is_prime =
+                has_split_tiers ? (cap * 10 >= max_cap * 9) : (cap * 2 > max_cap);
+            const bool is_mid_big =
+                has_split_tiers ? (cap * 2 > max_cap && cap * 10 < max_cap * 9)
+                                : (cap * 2 > max_cap);
+            if (is_prime) {
+                CPU_SET(cpu_id, &result.prime_mask);
+                result.prime_count++;
+            }
+            if (is_mid_big) {
+                CPU_SET(cpu_id, &result.mid_big_mask);
+                result.mid_big_count++;
+            }
+        }
+
+        LOG_INFO(Common,
+                 "Detected heterogeneous CPUs (max_cap={}): {} prime, {} mid-big cores",
+                 max_cap, result.prime_count, result.mid_big_count);
+        return result;
+    }();
+    return topo;
+}
+
+#ifdef SYS_sched_setattr
+struct LinuxSchedAttr {
+    u32 size;
+    u32 sched_policy;
+    u64 sched_flags;
+    s32 sched_nice;
+    u32 sched_priority;
+    u64 sched_runtime;
+    u64 sched_deadline;
+    u64 sched_period;
+    u32 sched_util_min;
+    u32 sched_util_max;
+};
+
+bool GetThreadUtilMin(u32& out_util_min) {
+    LinuxSchedAttr attr{};
+    attr.size = sizeof(attr);
+    if (syscall(SYS_sched_getattr, 0, &attr, sizeof(attr), 0) != 0) {
+        return false;
+    }
+    out_util_min = attr.sched_util_min;
+    return true;
+}
+
+void ApplyThreadUtilMin(u32 util_min) {
+    LinuxSchedAttr attr{};
+    attr.size = sizeof(attr);
+    if (syscall(SYS_sched_getattr, 0, &attr, sizeof(attr), 0) == 0) {
+        constexpr u64 FLAG_KEEP_POLICY = 0x08;
+        constexpr u64 FLAG_KEEP_PARAMS = 0x10;
+        constexpr u64 FLAG_UTIL_CLAMP_MIN = 0x20;
+        attr.sched_flags = FLAG_KEEP_POLICY | FLAG_KEEP_PARAMS | FLAG_UTIL_CLAMP_MIN;
+        attr.sched_util_min = util_min;
+        syscall(SYS_sched_setattr, 0, &attr, 0);
+    }
+}
+#endif
+
+} // namespace
+#endif
+
+void PinCurrentThreadToCpuTier(CpuTier tier) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const CpuTopology& topo = GetCpuTopology();
+    if (!topo.heterogeneous) {
+        return;
+    }
+
+    const cpu_set_t& mask = tier == CpuTier::Prime ? topo.prime_mask : topo.mid_big_mask;
+    const int count = tier == CpuTier::Prime ? topo.prime_count : topo.mid_big_count;
+    if (count > 0 && sched_setaffinity(0, sizeof(mask), &mask) != 0) {
+        LOG_WARNING(Common, "Failed to pin thread to CPU tier {}: {}", static_cast<u32>(tier),
+                    GetLastErrorMsg());
+    }
+#else
+    (void)tier;
+#endif
+}
+
+void ResetCurrentThreadAffinityToDefault() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const CpuTopology& topo = GetCpuTopology();
+    if (topo.heterogeneous && topo.has_default_mask) {
+        sched_setaffinity(0, sizeof(topo.default_mask), &topo.default_mask);
+    }
+#ifdef SYS_sched_setattr
+    ApplyThreadUtilMin(0);
+#endif
+#endif
+}
+
+void SetCurrentThreadUtilMin(u32 util_min) {
+#if defined(__linux__) && !defined(__ANDROID__) && defined(SYS_sched_setattr)
+    ApplyThreadUtilMin(util_min);
+#else
+    (void)util_min;
+#endif
+}
+
+ScopedDefaultCpuAffinity::ScopedDefaultCpuAffinity() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    const CpuTopology& topo = GetCpuTopology();
+    if (topo.heterogeneous && topo.has_default_mask) {
+        if (sched_getaffinity(0, sizeof(saved_mask), &saved_mask) == 0 &&
+            !CPU_EQUAL(&saved_mask, &topo.default_mask)) {
+            if (sched_setaffinity(0, sizeof(topo.default_mask), &topo.default_mask) == 0) {
+                restore_mask = true;
+            }
+        }
+    }
+#ifdef SYS_sched_setattr
+    if (GetThreadUtilMin(saved_util_min) && saved_util_min > 0) {
+        ApplyThreadUtilMin(0);
+        restore_util_min = true;
+    }
+#endif
+#endif
+}
+
+ScopedDefaultCpuAffinity::~ScopedDefaultCpuAffinity() {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (restore_mask) {
+        sched_setaffinity(0, sizeof(saved_mask), &saved_mask);
+    }
+#ifdef SYS_sched_setattr
+    if (restore_util_min) {
+        ApplyThreadUtilMin(saved_util_min);
+    }
+#endif
+#endif
+}
 
 } // namespace Common

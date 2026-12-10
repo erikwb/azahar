@@ -410,8 +410,9 @@ private:
     RendererBase& renderer;
     std::unordered_map<TextureCubeConfig, TextureCube> texture_cube_cache;
     tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
-    std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
-    std::unordered_map<SamplerParams, SamplerId> samplers;
+    std::array<u64, (1u << (32 - CITRA_PAGEBITS)) / 64> page_bitmap{};
+    tsl::robin_map<FramebufferParams, FramebufferId> framebuffers;
+    tsl::robin_map<SamplerParams, SamplerId> samplers;
     std::list<SentencedSurface> sentenced;
     Common::SlotVector<Surface> slot_surfaces;
     Common::SlotVector<Sampler> slot_samplers;

@@ -20,34 +20,84 @@ static void StepOverSamples(State& state, StereoBuffer16& input, float rate, Ste
                             std::size_t& outputi, Function fn) {
     ASSERT(rate > 0);
 
-    if (input.empty())
+    const std::size_t input_size = input.size();
+    if (input_size == 0)
         return;
-
-    input.insert(input.begin(), {state.xn2, state.xn1});
 
     const u64 step_size = static_cast<u64>(rate * scale_factor);
     u64 fposition = state.fposition;
     std::size_t inputi = 0;
 
-    while (outputi < output.size()) {
-        inputi = static_cast<std::size_t>(fposition / scale_factor);
+    // Track a 3-sample sliding window [x0, x1, x2] over the virtual sequence
+    // {state.xn2, state.xn1, input[0], input[1], ...} to avoid mutating the front
+    // of the deque and doing 3 random-access chunk lookups per output sample.
+    const std::size_t virtual_size = input_size + 2;
+    auto it = input.begin();
+    std::array<s16, 2> x0 = state.xn2;
+    std::array<s16, 2> x1 = state.xn1;
+    std::array<s16, 2> x2 = *it++;
+    std::size_t win_pos = 0;
 
-        if (inputi + 2 >= input.size()) {
-            inputi = input.size() - 2;
+    const auto advance_to = [&](std::size_t target) {
+        const std::size_t delta = target - win_pos;
+        if (delta == 0) {
+            return;
+        }
+        if (delta == 1) {
+            x0 = x1;
+            x1 = x2;
+            if (target + 2 < virtual_size) {
+                x2 = *it++;
+            }
+        } else if (delta == 2) {
+            x0 = x2;
+            if (target + 1 < virtual_size) {
+                x1 = *it++;
+            }
+            if (target + 2 < virtual_size) {
+                x2 = *it++;
+            }
+        } else {
+            const std::size_t skip = delta - 3;
+            std::advance(it, static_cast<std::ptrdiff_t>(skip));
+            x0 = *it++;
+            x1 = *it++;
+            if (target + 2 < virtual_size) {
+                x2 = *it++;
+            }
+        }
+        win_pos = target;
+    };
+
+    while (outputi < output.size()) {
+        inputi = static_cast<std::size_t>(fposition >> 24);
+
+        if (inputi + 2 >= virtual_size) {
+            inputi = virtual_size - 2;
             break;
         }
 
-        u64 fraction = fposition & scale_mask;
-        output[outputi++] = fn(fraction, input[inputi], input[inputi + 1], input[inputi + 2]);
+        if (inputi != win_pos) {
+            advance_to(inputi);
+        }
+
+        const u64 fraction = fposition & scale_mask;
+        output[outputi++] = fn(fraction, x0, x1, x2);
 
         fposition += step_size;
     }
 
-    state.xn2 = input[inputi];
-    state.xn1 = input[inputi + 1];
+    if (inputi != win_pos) {
+        advance_to(inputi);
+    }
+
+    state.xn2 = x0;
+    state.xn1 = x1;
     state.fposition = fposition - inputi * scale_factor;
 
-    input.erase(input.begin(), std::next(input.begin(), inputi + 2));
+    if (inputi > 0) {
+        input.erase(input.begin(), std::next(input.begin(), static_cast<std::ptrdiff_t>(inputi)));
+    }
 }
 
 void None(State& state, StereoBuffer16& input, float rate, StereoFrame16& output,

@@ -4476,7 +4476,9 @@ void GMainWindow::UpdateUITheme() {
             setStyleSheet({});
         }
         theme_paths.append(default_theme_path);
-        QIcon::setThemeName(default_theme);
+        if (QIcon::themeName() != default_theme) {
+            QIcon::setThemeName(default_theme);
+        }
     } else {
         const QString theme_uri(QLatin1Char{':'} + current_theme + QStringLiteral("/style.qss"));
         QFile f(theme_uri);
@@ -4490,7 +4492,9 @@ void GMainWindow::UpdateUITheme() {
 
         const QString current_theme_path = icons_base_path + current_theme;
         theme_paths.append({default_theme_path, current_theme_path});
-        QIcon::setThemeName(current_theme);
+        if (QIcon::themeName() != current_theme) {
+            QIcon::setThemeName(current_theme);
+        }
     }
 
 #ifdef _WIN32
@@ -4500,7 +4504,9 @@ void GMainWindow::UpdateUITheme() {
     }
 #endif
 
-    QIcon::setThemeSearchPaths(theme_paths);
+    if (QIcon::themeSearchPaths() != theme_paths) {
+        QIcon::setThemeSearchPaths(theme_paths);
+    }
 }
 
 void GMainWindow::LoadTranslation() {

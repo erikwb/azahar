@@ -161,6 +161,8 @@ private:
     bool async_shaders{false};
     std::array<std::pair<vk::ImageView, vk::Sampler>, 3> last_texture_bindings{};
     bool last_texture_bindings_valid{false};
+    vk::ImageView last_utility_view{};
+    bool last_utility_valid{false};
 };
 
 } // namespace Vulkan

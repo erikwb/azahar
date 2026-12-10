@@ -851,27 +851,32 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
         shadow_reading &= shadow_texture.enabled;
     }
 
-    const auto utility_set = pipeline_cache.Acquire(DescriptorHeapType::Utility);
-
     // Reading and writing are mutually exclusive
     assert(!(shadow_writing && shadow_reading));
 
+    vk::ImageView utility_view{};
     if (shadow_writing) {
-        update_queue.AddStorageImage(utility_set, 0, framebuffer->ImageView(SurfaceType::Color));
+        utility_view = framebuffer->ImageView(SurfaceType::Color);
     } else if (shadow_reading) {
         const u32 shadow_texture_unit = regs.lighting.config0.shadow_selector.Value();
         const auto shadow_texture = regs.texturing.GetTextures()[shadow_texture_unit];
         Surface& shadow_surface = res_cache.GetTextureSurface(shadow_texture);
         shadow_surface.FlushPendingClear();
-        update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
-    } else {
-        if (instance.IsNullDescriptorSupported()) {
-            update_queue.AddStorageImage(utility_set, 0, vk::ImageView{});
-        } else {
-            Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
-            update_queue.AddStorageImage(utility_set, 0, null_surface.StorageView());
-        }
+        utility_view = shadow_surface.StorageView();
+    } else if (!instance.IsNullDescriptorSupported()) {
+        Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+        utility_view = null_surface.StorageView();
     }
+
+    if (last_utility_valid && !scheduler.IsStateDirty(StateFlags::DescriptorSets) &&
+        utility_view == last_utility_view) {
+        return;
+    }
+
+    last_utility_view = utility_view;
+    last_utility_valid = true;
+    const auto utility_set = pipeline_cache.Acquire(DescriptorHeapType::Utility);
+    update_queue.AddStorageImage(utility_set, 0, utility_view);
 }
 
 void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture,
@@ -938,6 +943,7 @@ void RasterizerVulkan::FlushAndInvalidateRegion(PAddr addr, u32 size) {
 
 void RasterizerVulkan::ClearAll(bool flush) {
     last_texture_bindings_valid = false;
+    last_utility_valid = false;
     res_cache.ClearAll(flush);
 }
 

@@ -119,11 +119,23 @@ public:
 
     bool UseGeometryShaders() const {
 #ifdef __ANDROID__
-        // Geometry shaders are extremely expensive on tilers to avoid them at all
+        // Geometry shaders are extremely expensive on tilers so avoid them at all
         // cost even if it hurts accuracy somewhat. TODO: Make this an option
         return false;
 #else
-        return features.geometryShader;
+        // Mobile tiler GPUs (Adreno, Mali, PowerVR, VideoCore) pay a heavy binning/GS
+        // penalty for the quaternion-fixup geometry shader on Linux just as on Android.
+        const bool is_tiler = driver_id == vk::DriverIdKHR::eMesaTurnip ||
+                              driver_id == vk::DriverIdKHR::eQualcommProprietary ||
+                              driver_id == vk::DriverIdKHR::eArmProprietary ||
+                              driver_id == vk::DriverIdKHR::eMesaPanvk ||
+                              driver_id == vk::DriverIdKHR::eImaginationProprietary ||
+                              driver_id == vk::DriverIdKHR::eImaginationOpenSourceMESA ||
+                              driver_id == vk::DriverIdKHR::eBroadcomProprietary ||
+                              driver_id == vk::DriverIdKHR::eMesaV3Dv ||
+                              driver_id == vk::DriverIdKHR::eSamsungProprietary ||
+                              driver_id == vk::DriverIdKHR::eMesaHoneykrisp;
+        return features.geometryShader && !is_tiler;
 #endif
     }
 

@@ -72,7 +72,12 @@ struct PageTable {
             Entry(Pointers& pointers_, VAddr idx_) : pointers(pointers_), idx(idx_) {}
 
             Entry& operator=(MemoryRef value) {
-                pointers.raw[idx] = value.GetPtr();
+                u8* ptr = value.GetPtr();
+                pointers.raw[idx] = ptr;
+                pointers.dynarmic_raw[idx] =
+                    ptr ? reinterpret_cast<u8*>(reinterpret_cast<std::uintptr_t>(ptr) -
+                                                (static_cast<std::uintptr_t>(idx) << CITRA_PAGE_BITS))
+                        : nullptr;
                 pointers.refs[idx] = std::move(value);
                 return *this;
             }
@@ -96,6 +101,7 @@ struct PageTable {
 
     private:
         std::array<u8*, PAGE_TABLE_NUM_ENTRIES> raw;
+        std::array<u8*, PAGE_TABLE_NUM_ENTRIES> dynarmic_raw;
         std::array<MemoryRef, PAGE_TABLE_NUM_ENTRIES> refs;
         friend struct PageTable;
     };
@@ -110,6 +116,10 @@ struct PageTable {
 
     std::array<u8*, PAGE_TABLE_NUM_ENTRIES>& GetPointerArray() {
         return pointers.raw;
+    }
+
+    std::array<u8*, PAGE_TABLE_NUM_ENTRIES>& GetDynarmicPointerArray() {
+        return pointers.dynarmic_raw;
     }
 
     struct WatchpointPageInfo {
@@ -137,7 +147,12 @@ private:
         ar & attributes;
         ar & watchpoint_pages_map;
         for (std::size_t i = 0; i < PAGE_TABLE_NUM_ENTRIES; i++) {
-            pointers.raw[i] = pointers.refs[i].GetPtr();
+            u8* ptr = pointers.refs[i].GetPtr();
+            pointers.raw[i] = ptr;
+            pointers.dynarmic_raw[i] =
+                ptr ? reinterpret_cast<u8*>(reinterpret_cast<std::uintptr_t>(ptr) -
+                                            (i << CITRA_PAGE_BITS))
+                    : nullptr;
         }
     }
     friend class boost::serialization::access;

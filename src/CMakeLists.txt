@@ -115,10 +115,10 @@ else()
         -fstack-protector-strong
     )
     if (NOT ENABLE_LIBRETRO)
-        add_compile_options(
-            -Wp,-D_GLIBCXX_ASSERTIONS
-            -fstack-clash-protection
-        )
+        if (CMAKE_BUILD_TYPE STREQUAL Debug)
+            add_compile_options(-Wp,-D_GLIBCXX_ASSERTIONS)
+        endif()
+        add_compile_options(-fstack-clash-protection)
     endif()
 
     # If we define _FORTIFY_SOURCE when it is already defined, compilation will fail

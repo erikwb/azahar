@@ -498,7 +498,7 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(
 
     auto [it, is_new] = samplers.try_emplace(params);
     if (is_new) {
-        it->second = slot_samplers.insert(runtime, params);
+        it.value() = slot_samplers.insert(runtime, params);
     }
 
     return slot_samplers[it->second];
@@ -925,7 +925,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
         // Validation can grow slot_surfaces, so get fresh references here
         Surface* color_surface = color_id ? &slot_surfaces[color_id] : nullptr;
         Surface* depth_surface = depth_id ? &slot_surfaces[depth_id] : nullptr;
-        it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
+        it.value() = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
     }
 
     return FramebufferHelper<T>{this,
@@ -968,41 +968,66 @@ typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetTexCopySur
 template <class T>
 template <typename Func>
 void RasterizerCache<T>::ForEachSurfaceInRegion(PAddr addr, std::size_t size, Func&& func) {
+    if (size == 0) [[unlikely]] {
+        return;
+    }
     using FuncReturn = typename std::invoke_result<Func, SurfaceId, Surface&>::type;
     static constexpr bool BOOL_BREAK = std::is_same_v<FuncReturn, bool>;
     boost::container::small_vector<SurfaceId, 8> surfaces;
-    ForEachPage(addr, size, [this, &surfaces, addr, size, func](u64 page) {
-        const auto it = page_table.find(page);
-        if (it == page_table.end()) {
-            if constexpr (BOOL_BREAK) {
-                return false;
-            } else {
-                return;
-            }
-        }
-        for (const SurfaceId surface_id : it->second) {
-            Surface& surface = slot_surfaces[surface_id];
-            if (True(surface.flags & SurfaceFlagBits::Picked)) {
-                continue;
-            }
-            if (!surface.Overlaps(addr, size)) {
-                continue;
-            }
 
-            surface.flags |= SurfaceFlagBits::Picked;
-            surfaces.push_back(surface_id);
-            if constexpr (BOOL_BREAK) {
-                if (func(surface_id, surface)) {
-                    return true;
-                }
-            } else {
-                func(surface_id, surface);
+    const u64 page_start = addr >> CITRA_PAGEBITS;
+    const u64 page_end = (addr + size - 1) >> CITRA_PAGEBITS;
+    const u64 word_start = page_start >> 6;
+    const u64 word_end = std::min<u64>(page_end >> 6, page_bitmap.size() - 1);
+
+    bool stop = false;
+    for (u64 word = word_start; word <= word_end && !stop; ++word) {
+        u64 mask = page_bitmap[word];
+        if (mask == 0) {
+            continue;
+        }
+        if (word == word_start) {
+            mask &= ~0ULL << (page_start & 63);
+        }
+        if (word == (page_end >> 6)) {
+            const u32 end_bit = static_cast<u32>(page_end & 63);
+            if (end_bit < 63) {
+                mask &= (1ULL << (end_bit + 1)) - 1;
             }
         }
-        if constexpr (BOOL_BREAK) {
-            return false;
+        while (mask != 0) {
+            const u32 bit = static_cast<u32>(std::countr_zero(mask));
+            mask &= mask - 1;
+            const u64 page = (word << 6) | bit;
+            const auto it = page_table.find(page);
+            if (it == page_table.end()) {
+                continue;
+            }
+            for (const SurfaceId surface_id : it->second) {
+                Surface& surface = slot_surfaces[surface_id];
+                if (True(surface.flags & SurfaceFlagBits::Picked)) {
+                    continue;
+                }
+                if (!surface.Overlaps(addr, size)) {
+                    continue;
+                }
+
+                surface.flags |= SurfaceFlagBits::Picked;
+                surfaces.push_back(surface_id);
+                if constexpr (BOOL_BREAK) {
+                    if (func(surface_id, surface)) {
+                        stop = true;
+                        break;
+                    }
+                } else {
+                    func(surface_id, surface);
+                }
+            }
+            if (stop) {
+                break;
+            }
         }
-    });
+    }
     for (const SurfaceId surface_id : surfaces) {
         slot_surfaces[surface_id].flags &= ~SurfaceFlagBits::Picked;
     }
@@ -1566,11 +1591,12 @@ void RasterizerCache<T>::ClearAll(bool flush) {
     cached_pages -= flush_interval;
     dirty_regions.clear();
     page_table.clear();
+    page_bitmap.fill(0);
 }
 
 template <class T>
 void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surface_id) {
-    if (size == 0) [[unlikely]] {
+    if (size == 0 || dirty_regions.empty()) [[unlikely]] {
         return;
     }
 
@@ -1615,7 +1641,9 @@ void RasterizerCache<T>::FlushRegion(PAddr addr, u32 size, SurfaceId flush_surfa
     }
 
     // Reset dirty regions
-    dirty_regions -= flushed_intervals;
+    if (!flushed_intervals.empty()) {
+        dirty_regions -= flushed_intervals;
+    }
 }
 
 template <class T>
@@ -1760,8 +1788,13 @@ void RasterizerCache<T>::RegisterSurface(SurfaceId surface_id) {
     surface.flags |= SurfaceFlagBits::Registered;
     RecordDebugOp(SurfaceOp::Register, surface.addr, surface.end, &surface);
     UpdatePagesCachedCount(surface.addr, surface.size, 1);
-    ForEachPage(surface.addr, surface.size,
-                [this, surface_id](u64 page) { page_table[page].push_back(surface_id); });
+    ForEachPage(surface.addr, surface.size, [this, surface_id](u64 page) {
+        page_table[page].push_back(surface_id);
+        const u64 word = page >> 6;
+        if (word < page_bitmap.size()) [[likely]] {
+            page_bitmap[word] |= 1ULL << (page & 63);
+        }
+    });
 }
 
 template <class T>
@@ -1787,6 +1820,12 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
             return;
         }
         surfaces.erase(vector_it);
+        if (surfaces.empty()) {
+            const u64 word = page >> 6;
+            if (word < page_bitmap.size()) [[likely]] {
+                page_bitmap[word] &= ~(1ULL << (page & 63));
+            }
+        }
     });
 
     if (surface.type != SurfaceType::Fill) {

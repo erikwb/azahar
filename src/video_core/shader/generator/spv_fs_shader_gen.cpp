@@ -242,11 +242,10 @@ void FragmentModule::WriteLighting() {
 
     // Compute fragment normals and tangents
     const auto perturbation = [&]() -> Id {
-        const Id texel{
-            OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[lighting.bump_selector])};
-        const Id texel_rgb{OpVectorShuffle(vec_ids.Get(3), texel, texel, 0, 1, 2)};
-        const Id rgb_mul_two{OpVectorTimesScalar(vec_ids.Get(3), texel_rgb, ConstF32(2.f))};
-        return OpFSub(vec_ids.Get(3), rgb_mul_two, ConstF32(1.f, 1.f, 1.f));
+        const Id texel{SampleTextureUnit(lighting.bump_selector)};
+        const Id texel_rgb{Relaxed(OpVectorShuffle(vec_ids.Get(3), texel, texel, 0, 1, 2))};
+        const Id rgb_mul_two{Relaxed(OpVectorTimesScalar(vec_ids.Get(3), texel_rgb, ConstF32(2.f)))};
+        return Relaxed(OpFSub(vec_ids.Get(3), rgb_mul_two, ConstF32(1.f, 1.f, 1.f)));
     };
 
     if (lighting.bump_mode == LightingRegs::LightingBumpMode::NormalMap) {
@@ -256,12 +255,14 @@ void FragmentModule::WriteLighting() {
         // Recompute Z-component of perturbation if 'renorm' is enabled, this provides a higher
         // precision result
         if (lighting.bump_renorm) {
-            const Id normal_x{OpCompositeExtract(f32_id, surface_normal, 0)};
-            const Id normal_y{OpCompositeExtract(f32_id, surface_normal, 1)};
-            const Id y_mul_y{OpFMul(f32_id, normal_y, normal_y)};
-            const Id val{OpFSub(f32_id, ConstF32(1.f), OpFma(f32_id, normal_x, normal_x, y_mul_y))};
-            const Id normal_z{OpSqrt(f32_id, OpFMax(f32_id, val, ConstF32(0.f)))};
-            surface_normal = OpCompositeConstruct(vec_ids.Get(3), normal_x, normal_y, normal_z);
+            const Id normal_x{Relaxed(OpCompositeExtract(f32_id, surface_normal, 0))};
+            const Id normal_y{Relaxed(OpCompositeExtract(f32_id, surface_normal, 1))};
+            const Id y_mul_y{Relaxed(OpFMul(f32_id, normal_y, normal_y))};
+            const Id val{Relaxed(
+                OpFSub(f32_id, ConstF32(1.f), Relaxed(OpFma(f32_id, normal_x, normal_x, y_mul_y))))};
+            const Id normal_z{Relaxed(OpSqrt(f32_id, Relaxed(OpFMax(f32_id, val, ConstF32(0.f)))))};
+            surface_normal =
+                Relaxed(OpCompositeConstruct(vec_ids.Get(3), normal_x, normal_y, normal_z));
         }
 
         // The tangent vector is not perturbed by the normal map and is just a unit vector.
@@ -284,14 +285,14 @@ void FragmentModule::WriteLighting() {
 
     // Rotate the vector v by the quaternion q
     const auto quaternion_rotate = [this](Id q, Id v) -> Id {
-        const Id q_xyz{OpVectorShuffle(vec_ids.Get(3), q, q, 0, 1, 2)};
-        const Id q_xyz_cross_v{OpCross(vec_ids.Get(3), q_xyz, v)};
-        const Id q_w{OpCompositeExtract(f32_id, q, 3)};
-        const Id val1{
-            OpFAdd(vec_ids.Get(3), q_xyz_cross_v, OpVectorTimesScalar(vec_ids.Get(3), v, q_w))};
-        const Id val2{OpVectorTimesScalar(vec_ids.Get(3), OpCross(vec_ids.Get(3), q_xyz, val1),
-                                          ConstF32(2.f))};
-        return OpFAdd(vec_ids.Get(3), v, val2);
+        const Id q_xyz{Relaxed(OpVectorShuffle(vec_ids.Get(3), q, q, 0, 1, 2))};
+        const Id q_xyz_cross_v{Relaxed(OpCross(vec_ids.Get(3), q_xyz, v))};
+        const Id q_w{Relaxed(OpCompositeExtract(f32_id, q, 3))};
+        const Id val1{Relaxed(OpFAdd(vec_ids.Get(3), q_xyz_cross_v,
+                                     Relaxed(OpVectorTimesScalar(vec_ids.Get(3), v, q_w))))};
+        const Id val2{Relaxed(OpVectorTimesScalar(
+            vec_ids.Get(3), Relaxed(OpCross(vec_ids.Get(3), q_xyz, val1)), ConstF32(2.f)))};
+        return Relaxed(OpFAdd(vec_ids.Get(3), v, val2));
     };
 
     // Perform quaternion correction in the fragment shader if fragment_shader_barycentric is
@@ -330,39 +331,37 @@ void FragmentModule::WriteLighting() {
         normquat = OpFAdd(vec_ids.Get(4), normquat_0_final,
                           OpFAdd(vec_ids.Get(4), normquat_1_final, normquat_2_final));
     } else {
-        normquat = OpLoad(vec_ids.Get(4), normquat_id);
+        normquat = Relaxed(OpLoad(vec_ids.Get(4), normquat_id));
     }
 
     // Rotate the surface-local normal by the interpolated normal quaternion to convert it to
     // eyespace.
-    const Id normalized_normquat{OpNormalize(vec_ids.Get(4), normquat)};
+    const Id normalized_normquat{Relaxed(OpNormalize(vec_ids.Get(4), normquat))};
     const Id normal{quaternion_rotate(normalized_normquat, surface_normal)};
     const Id tangent{quaternion_rotate(normalized_normquat, surface_tangent)};
 
     Id shadow{ConstF32(1.f, 1.f, 1.f, 1.f)};
     if (lighting.enable_shadow) {
-        shadow =
-            Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[lighting.shadow_selector]));
+        shadow = SampleTextureUnit(lighting.shadow_selector);
         if (lighting.shadow_invert) {
             shadow = Relaxed(OpFSub(vec_ids.Get(4), ConstF32(1.f, 1.f, 1.f, 1.f), shadow));
         }
     }
 
     const auto lookup_lighting_lut_unsigned = [this](Id lut_index, Id pos) -> Id {
-        const Id pos_floor{OpFloor(f32_id, OpFMul(f32_id, pos, ConstF32(256.f)))};
-        const Id index_float{OpFClamp(f32_id, pos_floor, ConstF32(0.f), ConstF32(255.f))};
+        const Id scaled{OpFMul(f32_id, pos, ConstF32(256.f))};
+        const Id index_float{OpFClamp(f32_id, OpFloor(f32_id, scaled), ConstF32(0.f), ConstF32(255.f))};
         const Id index{OpConvertFToS(i32_id, index_float)};
-        const Id neg_index{OpFNegate(f32_id, OpConvertSToF(f32_id, index))};
-        const Id delta{OpFma(f32_id, pos, ConstF32(256.f), neg_index)};
+        const Id delta{OpFSub(f32_id, scaled, index_float)};
         return LookupLightingLUT(lut_index, index, delta);
     };
 
     const auto lookup_lighting_lut_signed = [this](Id lut_index, Id pos) -> Id {
-        const Id pos_floor{OpFloor(f32_id, OpFMul(f32_id, pos, ConstF32(128.f)))};
-        const Id index_float{OpFClamp(f32_id, pos_floor, ConstF32(-128.f), ConstF32(127.f))};
+        const Id scaled{OpFMul(f32_id, pos, ConstF32(128.f))};
+        const Id index_float{
+            OpFClamp(f32_id, OpFloor(f32_id, scaled), ConstF32(-128.f), ConstF32(127.f))};
         const Id index{OpConvertFToS(i32_id, index_float)};
-        const Id neg_index{OpFNegate(f32_id, OpConvertSToF(f32_id, index))};
-        const Id delta{OpFma(f32_id, pos, ConstF32(128.f), neg_index)};
+        const Id delta{OpFSub(f32_id, scaled, index_float)};
         const Id increment{
             OpSelect(i32_id, OpSLessThan(bool_id, index, ConstS32(0)), ConstS32(256), ConstS32(0))};
         return LookupLightingLUT(lut_index, OpIAdd(i32_id, index, increment), delta);
@@ -371,15 +370,49 @@ void FragmentModule::WriteLighting() {
     // Samples the specified lookup table for specular lighting
     const Id view{OpLoad(vec_ids.Get(3), view_id)};
     const Id normalized_view{OpNormalize(vec_ids.Get(3), view)};
+    Id normalized_half_vector{};
+    const auto lut_uses_half_vector = [](LightingRegs::LightingLutInput input) {
+        return input == LightingRegs::LightingLutInput::NH ||
+               input == LightingRegs::LightingLutInput::VH ||
+               input == LightingRegs::LightingLutInput::CP;
+    };
+    const bool needs_half_vector =
+        (LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::SpotlightAttenuation) &&
+         lut_uses_half_vector(lighting.lut_sp.type)) ||
+        (lighting.lut_d0.enable &&
+         LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::Distribution0) &&
+         lut_uses_half_vector(lighting.lut_d0.type)) ||
+        (lighting.lut_d1.enable &&
+         LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::Distribution1) &&
+         lut_uses_half_vector(lighting.lut_d1.type)) ||
+        (lighting.lut_rr.enable &&
+         LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::ReflectRed) &&
+         lut_uses_half_vector(lighting.lut_rr.type)) ||
+        (lighting.lut_rg.enable &&
+         LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::ReflectGreen) &&
+         lut_uses_half_vector(lighting.lut_rg.type)) ||
+        (lighting.lut_rb.enable &&
+         LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::ReflectBlue) &&
+         lut_uses_half_vector(lighting.lut_rb.type)) ||
+        (lighting.lut_fr.enable &&
+         LightingRegs::IsLightingSamplerSupported(
+             lighting.config, LightingRegs::LightingSampler::Fresnel) &&
+         lut_uses_half_vector(lighting.lut_fr.type));
     const auto get_lut_value = [&](LightingRegs::LightingSampler sampler, u32 light_num,
                                    LightingRegs::LightingLutInput input, bool abs) -> Id {
         Id index{};
         switch (input) {
         case LightingRegs::LightingLutInput::NH:
-            index = OpDot(f32_id, normal, OpNormalize(vec_ids.Get(3), half_vector));
+            index = OpDot(f32_id, normal, normalized_half_vector);
             break;
         case LightingRegs::LightingLutInput::VH:
-            index = OpDot(f32_id, normalized_view, OpNormalize(vec_ids.Get(3), half_vector));
+            index = OpDot(f32_id, normalized_view, normalized_half_vector);
             break;
         case LightingRegs::LightingLutInput::NV:
             index = OpDot(f32_id, normal, normalized_view);
@@ -396,12 +429,12 @@ void FragmentModule::WriteLighting() {
                 // Note: even if the normal vector is modified by normal map, which is not the
                 // normal of the tangent plane anymore, the half angle vector is still projected
                 // using the modified normal vector.
-                const Id normalized_half_vector{OpNormalize(vec_ids.Get(3), half_vector)};
-                const Id normal_dot_half_vector{OpDot(f32_id, normal, normalized_half_vector)};
+                const Id normal_dot_half_vector{
+                    Relaxed(OpDot(f32_id, normal, normalized_half_vector))};
                 const Id normal_mul_dot{
-                    OpVectorTimesScalar(vec_ids.Get(3), normal, normal_dot_half_vector)};
+                    Relaxed(OpVectorTimesScalar(vec_ids.Get(3), normal, normal_dot_half_vector))};
                 const Id half_angle_proj{
-                    OpFSub(vec_ids.Get(3), normalized_half_vector, normal_mul_dot)};
+                    Relaxed(OpFSub(vec_ids.Get(3), normalized_half_vector, normal_mul_dot))};
 
                 // Note: the half angle vector projection is confirmed not normalized before the dot
                 // product. The result is in fact not cos(phi) as the name suggested.
@@ -464,16 +497,18 @@ void FragmentModule::WriteLighting() {
 
         light_vector = OpNormalize(vec_ids.Get(3), raw_light_vector);
 
-        spot_dir = GetLightMember(5);
-        half_vector = OpFAdd(vec_ids.Get(3), normalized_view, light_vector);
+        spot_dir = Relaxed(GetLightMember(5));
+        half_vector = Relaxed(OpFAdd(vec_ids.Get(3), normalized_view, light_vector));
+        normalized_half_vector =
+            needs_half_vector ? Relaxed(OpNormalize(vec_ids.Get(3), half_vector)) : Id{};
 
         // Compute dot product of light_vector and normal, adjust if lighting is one-sided or
         // two-sided
         if (light_config.two_sided_diffuse) {
-            dot_product = Relaxed(OpFAbs(f32_id, OpDot(f32_id, light_vector, normal)));
+            dot_product = Relaxed(OpFAbs(f32_id, Relaxed(OpDot(f32_id, light_vector, normal))));
         } else {
-            dot_product =
-                Relaxed(OpFMax(f32_id, OpDot(f32_id, light_vector, normal), ConstF32(0.f)));
+            dot_product = Relaxed(
+                OpFMax(f32_id, Relaxed(OpDot(f32_id, light_vector, normal)), ConstF32(0.f)));
         }
 
         // If enabled, clamp specular component if lighting result is zero
@@ -824,8 +859,8 @@ void FragmentModule::WriteAlphaTestCondition(FramebufferRegs::CompareFunc func) 
     case CompareFunc::LessThanOrEqual:
     case CompareFunc::GreaterThan:
     case CompareFunc::GreaterThanOrEqual: {
-        const Id alpha_scaled{
-            OpFMul(f32_id, OpCompositeExtract(f32_id, combiner_output, 3), ConstF32(255.f))};
+        const Id alpha_scaled{Relaxed(
+            OpFMul(f32_id, Relaxed(OpCompositeExtract(f32_id, combiner_output, 3)), ConstF32(255.f)))};
         const Id alpha_int{OpConvertFToS(i32_id, alpha_scaled)};
         const Id alphatest_ref{GetShaderDataMember(i32_id, ConstS32(1))};
         const Id alpha_comp_ref{compare(alpha_int, alphatest_ref)};
@@ -1249,16 +1284,22 @@ Id FragmentModule::TruncateColor(Id color) {
         return ConstF32(static_cast<f32>(v[0]), static_cast<f32>(v[1]), static_cast<f32>(v[2]),
                         static_cast<f32>(v[3]));
     };
+    const auto vec4_rcp = [this](const std::array<u32, 4>& v) {
+        return ConstF32(1.f / static_cast<f32>(v[0]), 1.f / static_cast<f32>(v[1]),
+                        1.f / static_cast<f32>(v[2]), 1.f / static_cast<f32>(v[3]));
+    };
     // Quirk: On hardware, the color is truncated to the bit depth of the color buffer, while host
     // GPUs may round it. The truncated value is written with the high bits repeated to the new low
     // bits (10111 -> 10111101, 1100 -> 11001100). We cannot turn off the rounding on host GPUs, so
     // instead we do the truncation manually so that when the host does the rounding, it has no
     // effect and we get the color we would have gotten on the PICA.
-    const Id color_8bit{OpRound(vec4_id, OpVectorTimesScalar(vec4_id, color, ConstF32(255.f)))};
-    const Id field{OpFloor(vec4_id, OpFDiv(vec4_id, color_8bit, vec4(factors.divisor)))};
-    const Id low_bits{OpFloor(vec4_id, OpFDiv(vec4_id, field, vec4(factors.low_divisor)))};
-    const Id repeated{OpFAdd(vec4_id, OpFMul(vec4_id, field, vec4(factors.multiplier)), low_bits)};
-    return OpVectorTimesScalar(vec4_id, repeated, ConstF32(1.f / 255.f));
+    const Id color_8bit{
+        Relaxed(OpRound(vec4_id, Relaxed(OpVectorTimesScalar(vec4_id, color, ConstF32(255.f)))))};
+    const Id field{Relaxed(OpFloor(vec4_id, Relaxed(OpFMul(vec4_id, color_8bit, vec4_rcp(factors.divisor)))))};
+    const Id low_bits{
+        Relaxed(OpFloor(vec4_id, Relaxed(OpFMul(vec4_id, field, vec4_rcp(factors.low_divisor)))))};
+    const Id repeated{Relaxed(OpFma(vec4_id, field, vec4(factors.multiplier), low_bits))};
+    return Relaxed(OpVectorTimesScalar(vec4_id, repeated, ConstF32(1.f / 255.f)));
 }
 
 Id FragmentModule::Byteround(Id variable_id, u32 size) {
@@ -1408,6 +1449,14 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
     return Relaxed(OpFma(f32_id, entry_g, delta, entry_r));
 }
 
+Id FragmentModule::SampleTextureUnit(u32 texture_unit) {
+    if (!Sirit::ValidId(cached_tex_unit[texture_unit])) {
+        cached_tex_unit[texture_unit] =
+            Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[texture_unit]));
+    }
+    return cached_tex_unit[texture_unit];
+}
+
 Id FragmentModule::GetSource(TevStageConfig::Source source, s32 index) {
     using Source = TevStageConfig::Source;
     switch (source) {
@@ -1418,13 +1467,13 @@ Id FragmentModule::GetSource(TevStageConfig::Source source, s32 index) {
     case Source::SecondaryFragmentColor:
         return secondary_fragment_color;
     case Source::Texture0:
-        return Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[0]));
+        return SampleTextureUnit(0);
     case Source::Texture1:
-        return Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[1]));
+        return SampleTextureUnit(1);
     case Source::Texture2:
-        return Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[2]));
+        return SampleTextureUnit(2);
     case Source::Texture3:
-        return Relaxed(OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[3]));
+        return SampleTextureUnit(3);
     case Source::PreviousBuffer:
         return combiner_buffer;
     case Source::Constant:
@@ -1712,6 +1761,7 @@ void FragmentModule::DefineInterface() {
         Decorate(normquat_id, spv::Decoration::PerVertexKHR);
     } else {
         normquat_id = DefineInput(vec_ids.Get(4), 6);
+        Decorate(normquat_id, spv::Decoration::RelaxedPrecision);
     }
     view_id = DefineInput(vec_ids.Get(3), 7);
     color_id = DefineOutput(vec_ids.Get(4), 0);

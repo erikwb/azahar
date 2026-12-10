@@ -46,6 +46,13 @@ public:
     /// Returns the last used render frame.
     Frame* GetRenderFrame();
 
+    /// Non-blocking variant of GetRenderFrame for secondary windows; returns nullptr if busy.
+    Frame* TryGetRenderFrame();
+
+    [[nodiscard]] bool UsesPresentThread() const noexcept {
+        return use_present_thread;
+    }
+
     /// Recreates the render frame to match provided parameters.
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 

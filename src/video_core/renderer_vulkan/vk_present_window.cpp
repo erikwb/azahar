@@ -251,9 +251,11 @@ Frame* PresentWindow::GetRenderFrame() {
     std::unique_lock lock{free_mutex};
     free_cv.wait(lock, [this] { return !free_queue.empty(); });
 
-    // Take the frame from the queue
+    // Take the frame from the queue and release the queue lock before blocking on the GPU fence
+    // so PresentThread can return completed frames and start acquiring/copying the next one.
     Frame* frame = free_queue.front();
     free_queue.pop();
+    lock.unlock();
 
     vk::Device device = instance.GetDevice();
     vk::Result result{};
@@ -278,6 +280,24 @@ Frame* PresentWindow::GetRenderFrame() {
         }
     }
 
+    device.resetFences(frame->present_done);
+    return frame;
+}
+
+Frame* PresentWindow::TryGetRenderFrame() {
+    std::unique_lock lock{free_mutex};
+    if (free_queue.empty()) {
+        return nullptr;
+    }
+
+    Frame* frame = free_queue.front();
+    vk::Device device = instance.GetDevice();
+    if (device.getFenceStatus(frame->present_done) != vk::Result::eSuccess) {
+        return nullptr;
+    }
+
+    free_queue.pop();
+    lock.unlock();
     device.resetFences(frame->present_done);
     return frame;
 }
@@ -317,6 +337,7 @@ void PresentWindow::WaitPresent() {
 
 void PresentWindow::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadName("VulkanPresent");
+    Common::PinCurrentThreadToCpuTier(Common::CpuTier::MidBig);
     while (!token.stop_requested()) {
         std::unique_lock lock{queue_mutex};
 
@@ -464,7 +485,9 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
                            vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
                            {}, {}, pre_barriers);
 
-    if (blit_supported) {
+    const bool exact_copy =
+        frame->width == extent.width && frame->height == extent.height;
+    if (!exact_copy && blit_supported) {
         cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
                          vk::ImageLayout::eTransferDstOptimal,
                          MakeImageBlit(frame->width, frame->height, extent.width, extent.height),

@@ -116,6 +116,7 @@ void Scheduler::DispatchWork() {
 
 void Scheduler::WorkerThread(std::stop_token stop_token) {
     Common::SetCurrentThreadName("VulkanWorker");
+    Common::PinCurrentThreadToCpuTier(Common::CpuTier::MidBig);
 
     const auto TryPopQueue{[this](auto& work) -> bool {
         if (work_queue.empty()) {

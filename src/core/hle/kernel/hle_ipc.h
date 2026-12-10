@@ -18,6 +18,7 @@
 #include "common/serialization/boost_small_vector.hpp"
 #include "common/settings.h"
 #include "common/swap.h"
+#include "common/thread.h"
 #include "common/thread_worker.h"
 #include "core/hle/ipc.h"
 #include "core/hle/kernel/object.h"
@@ -323,6 +324,7 @@ public:
                 std::make_shared<AsyncWakeUpCallback<ResultFunctor>>(
                     kernel, result_function,
                     std::move(std::async(std::launch::async, [this, async_section] {
+                        Common::ResetCurrentThreadAffinityToDefault();
                         s64 sleep_for = async_section(*this);
                         this->thread->WakeAfterDelay(sleep_for, true);
                     }))));

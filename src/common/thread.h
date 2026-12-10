@@ -10,6 +10,9 @@
 #include <cstddef>
 #include <mutex>
 #include <thread>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <sched.h>
+#endif
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
 
@@ -111,5 +114,35 @@ enum class ThreadPriority : u32 {
 void SetCurrentThreadPriority(ThreadPriority new_priority);
 
 void SetCurrentThreadName(const char* name);
+
+enum class CpuTier : u32 {
+    Prime = 0,
+    MidBig = 1,
+};
+
+void PinCurrentThreadToCpuTier(CpuTier tier);
+
+void ResetCurrentThreadAffinityToDefault();
+
+void SetCurrentThreadUtilMin(u32 util_min);
+
+/// Temporarily restores default OS CPU affinity and uclamp_min for the current thread so
+/// child threads spawned during system load/reset do not inherit a single-core pin.
+class ScopedDefaultCpuAffinity {
+public:
+    ScopedDefaultCpuAffinity();
+    ~ScopedDefaultCpuAffinity();
+
+    ScopedDefaultCpuAffinity(const ScopedDefaultCpuAffinity&) = delete;
+    ScopedDefaultCpuAffinity& operator=(const ScopedDefaultCpuAffinity&) = delete;
+
+private:
+#if defined(__linux__) && !defined(__ANDROID__)
+    cpu_set_t saved_mask{};
+    bool restore_mask{false};
+    u32 saved_util_min{0};
+    bool restore_util_min{false};
+#endif
+};
 
 } // namespace Common

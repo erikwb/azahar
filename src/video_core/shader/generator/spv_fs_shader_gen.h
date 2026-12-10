@@ -108,6 +108,9 @@ private:
     /// Lookups the lighting LUT at the provided lut_index
     [[nodiscard]] Id LookupLightingLUT(Id lut_index, Id index, Id delta);
 
+    /// Samples the given texture unit at most once per fragment
+    [[nodiscard]] Id SampleTextureUnit(u32 texture_unit);
+
     /// Returns the specified TEV stage source component(s)
     [[nodiscard]] Id GetSource(Pica::TexturingRegs::TevStageConfig::Source source, s32 index);
 
@@ -290,6 +293,7 @@ private:
     Id alpha_results_3{};
 
     Id sample_tex_unit_func[NUM_TEX_UNITS]{};
+    Id cached_tex_unit[NUM_TEX_UNITS]{};
     Id noise1d_table{};
     Id noise2d_table{};
     Id lut_offsets{};
